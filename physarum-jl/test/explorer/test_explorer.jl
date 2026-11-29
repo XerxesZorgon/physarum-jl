@@ -1,4 +1,4 @@
-using Test, Random
+using Test
 isdefined(Main, :Explorer) || include(joinpath(@__DIR__, "..", "..", "src", "Explorer", "Explorer.jl"))
 using .Explorer
 

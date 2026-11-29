@@ -6,6 +6,7 @@
 
 include(joinpath(@__DIR__, "..", "src", "Explorer", "Explorer.jl"))
 using .Explorer
+include(joinpath(@__DIR__, "cli_common.jl"))
 
 # ── PROVISIONAL layout and experiment defaults ───────────────────────────────
 # All constants below are provisional defaults for initial exploration runs.
@@ -20,18 +21,21 @@ const CONDENSATION_PCT_POP  = 5.0
 const SHRINKAGE_PCT_POP     = 50.0
 const INOCULUM_POS          = (100.0, 30.0)
 const INOCULUM_R            = 5.0
-const ARMS                  = (:control, :speed, :light, :both, :decay)
 const ARM_S                 = 0.5
 const ARM_W                 = 0.2
 const ARM_LAMBDA            = 2.0
 const SMOKE_MAX_STEPS       = 50
 const SMOKE_SNAPSHOT_EVERY  = 25
-const PROJECT_ROOT          = normpath(joinpath(@__DIR__, ".."))
+const OPEN_MODES = (
+    (name = "condensation", init = :condensation, pop = :fixed,     pct = CONDENSATION_PCT_POP, inoc = false),
+    (name = "shrinkage",    init = :shrinkage,    pop = :shrinkage, pct = SHRINKAGE_PCT_POP,    inoc = false),
+    (name = "inoculum",     init = :inoculum,     pop = :adaptive,  pct = CONDENSATION_PCT_POP, inoc = true),
+)
 
 function print_usage()
     println("Usage: julia --project scripts/run_explorer.jl [--smoke] [--seeds N] [--out DIR]")
     println("  --smoke      Run short smoke matrix (max_steps=50, snapshot_every=25, seed=1, out=results/explorer_smoke)")
-    println("  --seeds N    Number of seeds 1:N to run (default: 1; ignored/fixed to [1] with --smoke unless overridden)")
+    println("  --seeds N    Number of seeds 1:N to run (default: 1; fixed to [1] with --smoke)")
     println("  --out DIR    Override output root directory (relative to project root unless absolute)")
 end
 
@@ -47,177 +51,107 @@ function parse_args(args::Vector{String})
             smoke = true
             i += 1
         elseif arg == "--seeds"
-            if i == length(args)
-                println(stderr, "Error: --seeds requires an integer argument.")
-                print_usage()
-                exit(2)
-            end
-            parsed = tryparse(Int, args[i + 1])
-            if parsed === nothing || parsed < 1
-                println(stderr, "Error: --seeds must be a positive integer; got $(args[i + 1]).")
-                print_usage()
-                exit(2)
-            end
-            n_seeds = parsed
+            n_seeds = parse_pos_int(require_flag_val(args, i, "--seeds", print_usage), "--seeds", print_usage)
             i += 2
         elseif arg == "--out"
-            if i == length(args)
-                println(stderr, "Error: --out requires a directory argument.")
-                print_usage()
-                exit(2)
-            end
-            out_override = args[i + 1]
+            out_override = require_flag_val(args, i, "--out", print_usage)
             i += 2
         else
-            println(stderr, "Error: unknown argument '$arg'.")
-            print_usage()
-            exit(2)
+            cli_error("unknown argument '$arg'.", print_usage)
         end
     end
 
     defaults = ExplorerParams()
-    max_steps = smoke ? SMOKE_MAX_STEPS : defaults.max_steps
-    snapshot_every = smoke ? SMOKE_SNAPSHOT_EVERY : defaults.snapshot_every
-    seeds = smoke ? [1] : collect(1:n_seeds)
-
-    rel_root = out_override !== nothing ? out_override : (smoke ? joinpath("results", "explorer_smoke") : joinpath("results", "explorer"))
-    out_root = isabspath(rel_root) ? rel_root : joinpath(PROJECT_ROOT, rel_root)
-
+    rel_root = out_override !== nothing ? out_override :
+        (smoke ? joinpath("results", "explorer_smoke") : joinpath("results", "explorer"))
     return (
-        smoke = smoke,
-        max_steps = max_steps,
-        snapshot_every = snapshot_every,
-        seeds = seeds,
-        out_root = out_root,
+        max_steps      = smoke ? SMOKE_MAX_STEPS : defaults.max_steps,
+        snapshot_every = smoke ? SMOKE_SNAPSHOT_EVERY : defaults.snapshot_every,
+        seeds          = smoke ? [1] : collect(1:n_seeds),
+        out_root       = resolve_project_path(rel_root),
     )
 end
 
 function build_matrix(cfg)
     specs = NamedTuple[]
-
     for seed in cfg.seeds
-        # Open-arena layouts: condensation, shrinkage, inoculum × N ∈ {1, 2, 3, 5} × 5 arms
         for N in FOOD_NS
             foods = foods_polygon(N, FOOD_RING_R, FOOD_RING_CENTRE; radius = FOOD_RADIUS)
-            for a in ARMS
+            for a in EXPLORER_ARMS
                 regions = arm(a; shape = BOUNDARY_SHAPE, s = ARM_S, w = ARM_W, λ = ARM_LAMBDA)
-
-                # condensation
-                push!(specs, (
-                    layout_name = "condensation",
-                    N = N,
-                    arm = a,
-                    seed = seed,
-                    layout = open_layout(OPEN_W, OPEN_H; foods = foods, regions = regions),
-                    params = ExplorerParams(
-                        W = OPEN_W, H = OPEN_H,
-                        init_mode = :condensation, pop_mode = :fixed,
-                        pct_pop = CONDENSATION_PCT_POP,
-                        max_steps = cfg.max_steps, snapshot_every = cfg.snapshot_every,
-                    ),
-                ))
-
-                # shrinkage
-                push!(specs, (
-                    layout_name = "shrinkage",
-                    N = N,
-                    arm = a,
-                    seed = seed,
-                    layout = open_layout(OPEN_W, OPEN_H; foods = foods, regions = regions),
-                    params = ExplorerParams(
-                        W = OPEN_W, H = OPEN_H,
-                        init_mode = :shrinkage, pop_mode = :shrinkage,
-                        pct_pop = SHRINKAGE_PCT_POP,
-                        max_steps = cfg.max_steps, snapshot_every = cfg.snapshot_every,
-                    ),
-                ))
-
-                # inoculum
-                push!(specs, (
-                    layout_name = "inoculum",
-                    N = N,
-                    arm = a,
-                    seed = seed,
+                for mode in OPEN_MODES
                     layout = open_layout(
                         OPEN_W, OPEN_H;
                         foods = foods, regions = regions,
-                        inoculum = INOCULUM_POS, inoculum_r = INOCULUM_R,
-                    ),
+                        inoculum = mode.inoc ? INOCULUM_POS : nothing,
+                        inoculum_r = INOCULUM_R,
+                    )
                     params = ExplorerParams(
                         W = OPEN_W, H = OPEN_H,
-                        init_mode = :inoculum, pop_mode = :adaptive,
+                        init_mode = mode.init, pop_mode = mode.pop, pct_pop = mode.pct,
                         max_steps = cfg.max_steps, snapshot_every = cfg.snapshot_every,
-                    ),
-                ))
+                    )
+                    push!(specs, (layout_name = mode.name, N = N, arm = a, seed = seed, layout = layout, params = params))
+                end
             end
         end
-
-        # nakagaki layout × 5 arms (N fixed at 2)
-        for a in ARMS
+        for a in EXPLORER_ARMS
             layout = nakagaki_layout(arm_kind = a)
-            push!(specs, (
-                layout_name = "nakagaki",
-                N = 2,
-                arm = a,
-                seed = seed,
-                layout = layout,
-                params = ExplorerParams(
-                    W = layout.W, H = layout.H,
-                    init_mode = :shrinkage, pop_mode = :shrinkage,
-                    pct_pop = SHRINKAGE_PCT_POP,
-                    max_steps = cfg.max_steps, snapshot_every = cfg.snapshot_every,
-                ),
-            ))
+            params = ExplorerParams(
+                W = layout.W, H = layout.H,
+                init_mode = :shrinkage, pop_mode = :shrinkage, pct_pop = SHRINKAGE_PCT_POP,
+                max_steps = cfg.max_steps, snapshot_every = cfg.snapshot_every,
+            )
+            push!(specs, (layout_name = "nakagaki", N = 2, arm = a, seed = seed, layout = layout, params = params))
         end
     end
-
     return specs
+end
+
+function execute_run(sp, out_root::AbstractString)
+    dir = joinpath(out_root, sp.layout_name, string(sp.N), string(sp.arm), "seed_$(sp.seed)")
+    label = "$(sp.layout_name)/$(sp.N)/$(sp.arm)/seed_$(sp.seed)"
+    t0 = time()
+    ok = true
+    try
+        m = init_model(sp.params, sp.layout; seed = sp.seed)
+        r = Recorder(m)
+        for _ in 1:sp.params.max_steps
+            explorer_step!(m)
+            r(m)
+        end
+        write_outputs(r, m, dir; seed = sp.seed)
+    catch err
+        ok = false
+        println(stderr, "FAILED $label:")
+        showerror(stderr, err, catch_backtrace())
+        println(stderr)
+    end
+    return (label = label, dir = dir, elapsed = time() - t0, ok = ok)
 end
 
 function main()
     cfg = parse_args(ARGS)
     specs = build_matrix(cfg)
     total_runs = length(specs)
-
     println("Explorer batch runner: $total_runs runs (max_steps=$(cfg.max_steps), snapshot_every=$(cfg.snapshot_every), out=$(cfg.out_root))")
     flush(stdout)
 
     wall_start = time()
     records = NamedTuple{(:label, :dir, :elapsed, :ok),Tuple{String,String,Float64,Bool}}[]
-    n_failed = 0
-
     for (idx, sp) in enumerate(specs)
-        dir = joinpath(cfg.out_root, sp.layout_name, string(sp.N), string(sp.arm), "seed_$(sp.seed)")
-        label = "$(sp.layout_name)/$(sp.N)/$(sp.arm)/seed_$(sp.seed)"
-        t0 = time()
-        ok = true
-        try
-            m = init_model(sp.params, sp.layout; seed = sp.seed)
-            r = Recorder(m)
-            for _ in 1:sp.params.max_steps
-                explorer_step!(m)
-                r(m)
-            end
-            write_outputs(r, m, dir; seed = sp.seed)
-        catch err
-            ok = false
-            n_failed += 1
-            println(stderr, "FAILED [$idx/$total_runs] $label:")
-            showerror(stderr, err, catch_backtrace())
-            println(stderr)
-        end
-        elapsed = time() - t0
-        push!(records, (label = label, dir = dir, elapsed = elapsed, ok = ok))
-        println("[$idx/$total_runs] $label ($(round(elapsed; digits = 2))s) $(ok ? "OK" : "FAILED")")
+        rec = execute_run(sp, cfg.out_root)
+        push!(records, rec)
+        println("[$idx/$total_runs] $(rec.label) ($(round(rec.elapsed; digits = 2))s) $(rec.ok ? "OK" : "FAILED")")
         flush(stdout)
     end
 
     total_wall = time() - wall_start
-    n_summaries = count(rec -> isfile(joinpath(rec.dir, "summary.json")), records)
-    slowest = sort(records; by = rec -> rec.elapsed, rev = true)[1:min(3, length(records))]
+    n_failed = count(r -> !r.ok, records)
+    n_summaries = count(r -> isfile(joinpath(r.dir, "summary.json")), records)
+    slowest = sort(records; by = r -> r.elapsed, rev = true)[1:min(3, length(records))]
 
-    println()
-    println("=== Batch Summary ===")
+    println("\n=== Batch Summary ===")
     println("Total runs:      $total_runs")
     println("Summaries found: $n_summaries / $total_runs")
     println("Failed runs:     $n_failed")
@@ -227,9 +161,7 @@ function main()
         println("  $rank. $(rec.label) — $(round(rec.elapsed; digits = 2))s")
     end
 
-    if n_failed > 0 || n_summaries != total_runs
-        exit(1)
-    end
+    (n_failed > 0 || n_summaries != total_runs) && exit(1)
 end
 
 main()

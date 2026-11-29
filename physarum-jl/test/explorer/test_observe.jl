@@ -1,4 +1,4 @@
-using Test, Random, CSV, JSON3
+using Test, CSV, JSON3
 isdefined(Main, :Explorer) || include(joinpath(@__DIR__, "..", "..", "src", "Explorer", "Explorer.jl"))
 using .Explorer
 

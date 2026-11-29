@@ -47,13 +47,8 @@ Base.@kwdef struct ExplorerParams
     end
 end
 
-function ExplorerParams(p::ExplorerParams; kwargs...)
-    d = Dict{Symbol, Any}(k => getfield(p, k) for k in fieldnames(ExplorerParams))
-    for (k, v) in kwargs
-        d[k] = v
-    end
-    ExplorerParams(; d...)
-end
+ExplorerParams(p::ExplorerParams; kwargs...) =
+    ExplorerParams(; (k => getfield(p, k) for k in fieldnames(ExplorerParams))..., kwargs...)
 
 function explorer_preset(name::Symbol)::ExplorerParams
     if name == :jones_default

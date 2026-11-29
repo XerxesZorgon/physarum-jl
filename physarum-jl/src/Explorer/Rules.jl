@@ -1,7 +1,5 @@
 # src/Explorer/Rules.jl
 
-using Random
-
 export ExplorerAgent, place_agents!, motor_pass!, sensory_pass!
 
 mutable struct ExplorerAgent
@@ -15,18 +13,18 @@ end
 ExplorerAgent(id::Integer, x::Real, y::Real, θ::Real, moved::Bool = false) =
     ExplorerAgent(Int32(id), Float64(x), Float64(y), Float64(θ), moved)
 
+@inline cell_of(x::Float64, y::Float64) = (floor(Int, x) + 1, floor(Int, y) + 1)
+@inline in_arena(x::Float64, y::Float64, W::Int, H::Int) = 0.0 <= x < W && 0.0 <= y < H
+
 function place_agents!(owner::Matrix{Int32}, agents::AbstractVector{ExplorerAgent})
     fill!(owner, Int32(0))
     W, H = size(owner)
     for a in agents
-        if !(0.0 <= a.x < W && 0.0 <= a.y < H)
+        in_arena(a.x, a.y, W, H) ||
             throw(ArgumentError("Agent $(a.id) at ($(a.x), $(a.y)) is outside the arena [0, $W) × [0, $H)"))
-        end
-        ci = floor(Int, a.x) + 1
-        cj = floor(Int, a.y) + 1
-        if owner[ci, cj] != Int32(0)
+        ci, cj = cell_of(a.x, a.y)
+        owner[ci, cj] == Int32(0) ||
             throw(ArgumentError("Cell ($ci, $cj) is already occupied by agent $(owner[ci, cj]); cannot place agent $(a.id)"))
-        end
         owner[ci, cj] = a.id
     end
     return owner
@@ -45,30 +43,25 @@ function motor_pass!(
     order = shuffle(rng, 1:length(agents))
     @inbounds for idx in order
         a = agents[idx]
-        ci = floor(Int, a.x) + 1
-        cj = floor(Int, a.y) + 1
+        ci, cj = cell_of(a.x, a.y)
 
         s = S === nothing ? 1.0 : S[ci, cj]
-        if s < 1.0
-            if rand(rng) >= s
-                a.moved = false
-                continue
-            end
+        if s < 1.0 && rand(rng) >= s
+            a.moved = false
+            continue
         end
 
         nx = a.x + p.SS * cos(a.θ)
         ny = a.y + p.SS * sin(a.θ)
 
-        if !(0.0 <= nx < W && 0.0 <= ny < H)
-            a.θ = 2π * rand(rng)
-            a.moved = false
-            continue
+        blocked = !in_arena(nx, ny, W, H)
+        ni, nj = 0, 0
+        if !blocked
+            ni, nj = cell_of(nx, ny)
+            occ = owner[ni, nj]
+            blocked = !habitat[ni, nj] || (occ != Int32(0) && occ != a.id)
         end
-
-        ni = floor(Int, nx) + 1
-        nj = floor(Int, ny) + 1
-        occ = owner[ni, nj]
-        if !habitat[ni, nj] || (occ != Int32(0) && occ != a.id)
+        if blocked
             a.θ = 2π * rand(rng)
             a.moved = false
             continue
@@ -88,14 +81,9 @@ end
     ang = a.θ + offset
     sx = a.x + p.SO * cos(ang)
     sy = a.y + p.SO * sin(ang)
-    if !(0.0 <= sx < W && 0.0 <= sy < H)
-        return 0.0
-    end
-    si = floor(Int, sx) + 1
-    sj = floor(Int, sy) + 1
-    @inbounds if !habitat[si, sj]
-        return 0.0
-    end
+    in_arena(sx, sy, W, H) || return 0.0
+    si, sj = cell_of(sx, sy)
+    @inbounds habitat[si, sj] || return 0.0
     @inbounds t = trail[si, sj]
     t < p.sMin && (t = 0.0)
     w = Wt === nothing ? 1.0 : @inbounds Wt[si, sj]
@@ -111,8 +99,7 @@ function sensory_pass!(
     rng::AbstractRNG,
 )
     W, H = size(trail)
-    SA = deg2rad(p.SA_deg)
-    RA = deg2rad(p.RA_deg)
+    SA, RA = deg2rad(p.SA_deg), deg2rad(p.RA_deg)
     order = shuffle(rng, 1:length(agents))
     @inbounds for idx in order
         a = agents[idx]

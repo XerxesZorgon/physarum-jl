@@ -1,8 +1,9 @@
 # src/Explorer/Layouts.jl
 
-using Random
-
 export Layout, open_layout, foods_polygon, foods_random, foods_list, nakagaki_layout, init_agents
+
+const DEFAULT_INOCULUM_R  = 5.0
+const MAX_FOOD_REJECTIONS = 10_000
 
 struct Layout
     W::Int
@@ -20,7 +21,7 @@ function open_layout(
     foods::Vector{Food} = Food[],
     regions::Vector{Region} = Region[],
     inoculum::Union{Nothing,NTuple{2,Real}} = nothing,
-    inoculum_r::Real = 5.0,
+    inoculum_r::Real = DEFAULT_INOCULUM_R,
 )::Layout
     W_int, H_int = Int(W), Int(H)
     inoc = inoculum === nothing ? nothing : (Float64(inoculum[1]), Float64(inoculum[2]))
@@ -38,15 +39,13 @@ function foods_polygon(
     strength::Real = 1.0,
 )::Vector{Food}
     n_int = Int(n)
-    cx0, cy0 = Float64(centre[1]), Float64(centre[2])
-    rf = Float64(r)
-    φ0f = Float64(φ0)
-    foods = Vector{Food}(undef, n_int)
-    for k in 1:n_int
-        θ = φ0f + 2π * (k - 1) / n_int
-        foods[k] = Food(cx0 + rf * cos(θ), cy0 + rf * sin(θ), radius, strength)
-    end
-    return foods
+    cx0, cy0, rf, φ0f = Float64(centre[1]), Float64(centre[2]), Float64(r), Float64(φ0)
+    return [
+        Food(cx0 + rf * cos(φ0f + 2π * (k - 1) / n_int),
+             cy0 + rf * sin(φ0f + 2π * (k - 1) / n_int),
+             radius, strength)
+        for k in 1:n_int
+    ]
 end
 
 function foods_random(
@@ -65,8 +64,7 @@ function foods_random(
     (x_lo <= x_hi && y_lo <= y_hi) || throw(ArgumentError("Invalid margin $margin for arena ($W, $H)"))
     min_sep_f = Float64(min_sep)
 
-    foods = Food[]
-    sizehint!(foods, n_int)
+    foods = sizehint!(Food[], n_int)
     failed = 0
     while length(foods) < n_int
         cx = x_lo + (x_hi - x_lo) * rand(rng)
@@ -75,21 +73,18 @@ function foods_random(
             push!(foods, Food(cx, cy, radius, strength))
         else
             failed += 1
-            if failed >= 10_000
-                throw(ArgumentError("Failed to place $n_int foods with min_sep=$min_sep after 10,000 failed draws"))
-            end
+            failed >= MAX_FOOD_REJECTIONS &&
+                throw(ArgumentError("Failed to place $n_int foods with min_sep=$min_sep after $MAX_FOOD_REJECTIONS failed draws"))
         end
     end
     return foods
 end
 
-function foods_list(
+foods_list(
     centres::AbstractVector{<:NTuple{2,Real}};
     radius::Real = 3.0,
     strength::Real = 1.0,
-)::Vector{Food}
-    return [Food(c[1], c[2], radius, strength) for c in centres]
-end
+)::Vector{Food} = [Food(c[1], c[2], radius, strength) for c in centres]
 
 # ── Nakagaki (2007) layout ───────────────────────────────────────────────────
 
@@ -107,16 +102,11 @@ function nakagaki_layout(;
     lf = Float64(lit_fraction)
     (0.0 < lf < 1.0) || throw(ArgumentError("lit_fraction must satisfy 0 < lit_fraction < 1; got $lit_fraction"))
 
-    W_int, H_int = Int(W), Int(H)
-    fr = Float64(food_radius)
-    foods = [
-        Food(fr, H_int - fr, fr, strength),
-        Food(W_int - fr, fr, fr, strength),
-    ]
+    W_int, H_int, fr = Int(W), Int(H), Float64(food_radius)
+    foods = [Food(fr, H_int - fr, fr, strength), Food(W_int - fr, fr, fr, strength)]
     lit_shape = RegionHalfPlane((0.0, H_int * (1.0 - lf)), (0.0, 1.0))
     regions = arm(arm_kind; shape = lit_shape, s = s, w = w, λ = λ)
-
-    return Layout(W_int, H_int, trues(W_int, H_int), foods, regions, nothing, 5.0)
+    return open_layout(W_int, H_int; foods = foods, regions = regions)
 end
 
 # ── Agent initialisation ─────────────────────────────────────────────────────
@@ -130,28 +120,22 @@ function init_agents(
         hab_cells = findall(layout.habitat)
         n = round(Int, p.pct_pop / 100 * length(hab_cells))
         chosen = shuffle(rng, hab_cells)[1:n]
-        agents = Vector{ExplorerAgent}(undef, n)
-        for (k, idx) in enumerate(chosen)
-            i, j = idx[1], idx[2]
-            agents[k] = ExplorerAgent(k, i - 1 + rand(rng), j - 1 + rand(rng), 2π * rand(rng), false)
-        end
-    elseif p.init_mode == :inoculum
-        if layout.inoculum === nothing
+        agents = [
+            ExplorerAgent(k, idx[1] - 1 + rand(rng), idx[2] - 1 + rand(rng), 2π * rand(rng), false)
+            for (k, idx) in enumerate(chosen)
+        ]
+    else
+        layout.inoculum === nothing &&
             throw(ArgumentError("init_mode == :inoculum requires layout.inoculum !== nothing"))
-        end
         cx, cy = layout.inoculum
-        mask = shape_mask(RegionDisc(cx, cy, layout.inoculum_r), layout.W, layout.H) .& layout.habitat
-        cells = findall(mask)
-        n = length(cells)
-        agents = Vector{ExplorerAgent}(undef, n)
-        for (k, idx) in enumerate(cells)
-            i, j = idx[1], idx[2]
-            agents[k] = ExplorerAgent(k, i - 0.5, j - 0.5, 2π * rand(rng), false)
-        end
+        cells = findall(shape_mask(RegionDisc(cx, cy, layout.inoculum_r), layout.W, layout.H) .& layout.habitat)
+        agents = [
+            ExplorerAgent(k, idx[1] - 0.5, idx[2] - 0.5, 2π * rand(rng), false)
+            for (k, idx) in enumerate(cells)
+        ]
     end
 
     owner = zeros(Int32, layout.W, layout.H)
     place_agents!(owner, agents)
-    next_id = Ref(Int32(length(agents) + 1))
-    return (agents, owner, next_id)
+    return (agents, owner, Ref(Int32(length(agents) + 1)))
 end
