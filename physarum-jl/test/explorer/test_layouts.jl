@@ -119,17 +119,34 @@ using .Explorer
         sin_above = (food[1] - x_half) / hypot(food[1] - x_half, food[2] - by)
         @test sin_below / sin_above ≈ 2.0 atol = 1e-6
 
-        lay_speed = corner_layout(arm_kind = :speed)
-        @test length(lay_speed.foods) == 1
-        rmask = shape_mask(lay_speed.regions[1].shape, 300, 300)
-        fmask = food_mask(lay_speed.foods[1], 300, 300)
+        lay_speed_single = corner_layout(arm_kind = :speed, start_food = false)
+        @test length(lay_speed_single.foods) == 1
+        rmask = shape_mask(lay_speed_single.regions[1].shape, 300, 300)
+        fmask = food_mask(lay_speed_single.foods[1], 300, 300)
         @test all(rmask[fmask])
-        inoc_i, inoc_j = floor(Int, lay_speed.inoculum[1]) + 1, floor(Int, lay_speed.inoculum[2]) + 1
+        inoc_i, inoc_j = floor(Int, lay_speed_single.inoculum[1]) + 1, floor(Int, lay_speed_single.inoculum[2]) + 1
         @test !rmask[inoc_i, inoc_j]
-        S, _, _ = factor_maps(lay_speed.regions, 300, 300)
+        S, _, _ = factor_maps(lay_speed_single.regions, 300, 300)
         @test all(S[:, 151:300] .== 0.5)
         @test all(S[:, 1:150] .== 1.0)
         @test isempty(corner_layout(arm_kind = :control).regions)
+
+        lay_default = corner_layout()
+        @test length(lay_default.foods) == 2
+        @test (lay_default.foods[1].cx, lay_default.foods[1].cy) == (65.0, 65.0)
+        @test (lay_default.foods[2].cx, lay_default.foods[2].cy) == (235.0, 235.0)
+
+        lay_speed = corner_layout(arm_kind = :speed)
+        @test length(lay_speed.foods) == 2
+        rmask_def = shape_mask(lay_speed.regions[1].shape, 300, 300)
+        fmask1 = food_mask(lay_speed.foods[1], 300, 300)
+        fmask2 = food_mask(lay_speed.foods[2], 300, 300)
+        @test !any(rmask_def[fmask1])
+        @test all(rmask_def[fmask2])
+
+        lay_no_start = corner_layout(start_food = false)
+        @test length(lay_no_start.foods) == 1
+        @test (lay_no_start.foods[1].cx, lay_no_start.foods[1].cy) == (235.0, 235.0)
 
         @test_throws ArgumentError corner_layout(start = (65.0, 160.0))
         @test_throws ArgumentError least_time_crossing((65.0, 160.0), food, by, 1.0, 0.5)

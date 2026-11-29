@@ -125,11 +125,14 @@ function corner_layout(;
     food_radius::Real = 8.0,
     strength::Real = 1.0,
     inoculum_r::Real = DEFAULT_INOCULUM_R,
+    start_food::Bool = true,
 )::Layout
     by = Float64(boundary_y)
     (start[2] < by < food[2]) ||
         throw(ArgumentError("Requires start[2] < boundary_y < food[2]; got $(start[2]), $by, $(food[2])"))
-    foods = [Food(food[1], food[2], food_radius, strength)]
+    foods = start_food ?
+        [Food(start[1], start[2], food_radius, strength), Food(food[1], food[2], food_radius, strength)] :
+        [Food(food[1], food[2], food_radius, strength)]
     regions = arm(arm_kind; shape = RegionHalfPlane((0.0, by), (0.0, 1.0)), s = s, w = w, λ = λ)
     return open_layout(W, H; foods = foods, regions = regions, inoculum = start, inoculum_r = inoculum_r)
 end

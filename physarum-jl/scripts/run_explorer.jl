@@ -88,7 +88,7 @@ function build_matrix(cfg)
                 field_boundary = run.boundary,
                 max_steps = cfg.max_steps, snapshot_every = cfg.snapshot_every,
             )
-            f_goal = only(layout.foods)
+            f_goal = only(filter(f -> f.cy > CORNER_BOUNDARY_Y, layout.foods))
             push!(specs, (
                 experiment = "corner",
                 label      = run.label,

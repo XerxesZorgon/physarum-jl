@@ -223,6 +223,16 @@ function plot_corner_arms(corner_zf::Dict{String,Vector{NamedTuple}}, target_see
     return out_path
 end
 
+function far_food_first_contact(r)::Int
+    fx, fy = r.food
+    for (k, f) in enumerate(r.foods)
+        if hypot(Float64(f.cx) - fx, Float64(f.cy) - fy) < 1e-6 && k <= length(r.first_contact)
+            return r.first_contact[k]
+        end
+    end
+    return -1
+end
+
 function plot_corner_crossing_time(corner_zf::Dict{String,Vector{NamedTuple}}, out_path::AbstractString)
     fig = Figure(size = CROSSING_FIG_SIZE)
     ax = Axis(fig[1, 1]; title = "corner (zeroflux): trail-weighted crossing vs time",
@@ -243,6 +253,9 @@ function plot_corner_crossing_time(corner_zf::Dict{String,Vector{NamedTuple}}, o
         if startswith(lbl, "speed_") && isfinite(runs[1].least_time_crossing)
             hlines!(ax, [runs[1].least_time_crossing]; color = col, linestyle = :dot, linewidth = 1.6)
         end
+
+        valid_fc = filter(>=(0), Int[far_food_first_contact(r) for r in runs])
+        isempty(valid_fc) || vlines!(ax, [minimum(valid_fc)]; color = (:grey50, 0.7), linestyle = :dot, linewidth = 1.5)
     end
 
     hlines!(ax, [150.0]; color = :grey50, linestyle = :dash, linewidth = 1.5, label = "straight (x = 150)")
