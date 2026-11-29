@@ -2,8 +2,9 @@
 
 export ExplorerParams, explorer_preset
 
-const ALLOWED_INIT_MODES = (:condensation, :shrinkage, :inoculum)
-const ALLOWED_POP_MODES  = (:fixed, :shrinkage, :adaptive)
+const ALLOWED_INIT_MODES       = (:condensation, :shrinkage, :inoculum)
+const ALLOWED_POP_MODES        = (:fixed, :shrinkage, :adaptive)
+const ALLOWED_FIELD_BOUNDARIES = (:zeroflux, :absorbing)
 
 Base.@kwdef struct ExplorerParams
     W::Int                          = 200
@@ -33,17 +34,19 @@ Base.@kwdef struct ExplorerParams
     snapshot_every::Int             = 50
     node_radius::Float64            = 11.0
     node_inc::Float64               = 1.0
+    field_boundary::Symbol          = :zeroflux
 
     function ExplorerParams(W, H, pct_pop, decayT, wProj, SA_deg, RA_deg, SO, SW, SS, depT, pCD, sMin,
                             init_mode, pop_mode, p_remove, pop_every, grow_window, grow_min, grow_max,
                             shrink_window, shrink_max, deposit_speed_exponent, max_steps, snapshot_every,
-                            node_radius, node_inc)
-        init_mode in ALLOWED_INIT_MODES || throw(ArgumentError("init_mode must be one of $ALLOWED_INIT_MODES; got :$init_mode"))
-        pop_mode in ALLOWED_POP_MODES   || throw(ArgumentError("pop_mode must be one of $ALLOWED_POP_MODES; got :$pop_mode"))
+                            node_radius, node_inc, field_boundary)
+        init_mode in ALLOWED_INIT_MODES             || throw(ArgumentError("init_mode must be one of $ALLOWED_INIT_MODES; got :$init_mode"))
+        pop_mode in ALLOWED_POP_MODES               || throw(ArgumentError("pop_mode must be one of $ALLOWED_POP_MODES; got :$pop_mode"))
+        field_boundary in ALLOWED_FIELD_BOUNDARIES  || throw(ArgumentError("field_boundary must be one of $ALLOWED_FIELD_BOUNDARIES; got :$field_boundary"))
         new(W, H, pct_pop, decayT, wProj, SA_deg, RA_deg, SO, SW, SS, depT, pCD, sMin,
             init_mode, pop_mode, p_remove, pop_every, grow_window, grow_min, grow_max,
             shrink_window, shrink_max, deposit_speed_exponent, max_steps, snapshot_every,
-            node_radius, node_inc)
+            node_radius, node_inc, field_boundary)
     end
 end
 

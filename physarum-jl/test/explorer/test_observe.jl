@@ -126,4 +126,122 @@ using .Explorer
 
         @test length(r2.population) == 30
     end
+
+    @testset "path_angles" begin
+        function bent_trail(xs_cross::Float64)
+            tr = zeros(300, 300)
+            for j in 1:300
+                y = j - 0.5
+                (65.0 <= y <= 235.0) || continue
+                x_path = y < 150.0 ?
+                    65.0 + (xs_cross - 65.0) * (y - 65.0) / (150.0 - 65.0) :
+                    xs_cross + (235.0 - xs_cross) * (y - 150.0) / (235.0 - 150.0)
+                for i in 1:300
+                    if abs((i - 0.5) - x_path) <= 1.5
+                        tr[i, j] = 1.0
+                    end
+                end
+            end
+            return tr
+        end
+
+        # 1. Straight 45° line
+        tr1 = zeros(300, 300)
+        for j in 1:300, i in 1:300
+            abs(i - j) <= 1 && (tr1[i, j] = 1.0)
+        end
+        res1 = path_angles(tr1, 150.0)
+        @test res1.ok == true
+        @test res1.θ_below ≈ π / 4 atol = 0.02
+        @test res1.θ_above ≈ π / 4 atol = 0.02
+        @test res1.x_cross ≈ 150.0 atol = 1.0
+
+        # 2. Bent least-time path for s = 0.5
+        xs_half = least_time_crossing((65.0, 65.0), (235.0, 235.0), 150.0, 1.0, 0.5)
+        res2 = path_angles(bent_trail(xs_half), 150.0)
+        @test res2.ok == true
+        @test sin(res2.θ_below) / sin(res2.θ_above) ≈ 2.0 atol = 0.1
+        @test res2.x_cross ≈ xs_half atol = 2.0
+
+        # 3. Same construction with v_above = 1 (straight line)
+        xs_one = least_time_crossing((65.0, 65.0), (235.0, 235.0), 150.0, 1.0, 1.0)
+        res3 = path_angles(bent_trail(xs_one), 150.0)
+        @test res3.ok == true
+        @test sin(res3.θ_below) / sin(res3.θ_above) ≈ 1.0 atol = 0.05
+
+        # 4. Empty trail
+        res4 = path_angles(zeros(300, 300), 150.0)
+        @test res4.ok == false
+        @test isnan(res4.θ_below)
+        @test isnan(res4.θ_above)
+        @test isnan(res4.x_cross)
+
+        # 5. Only one side populated
+        tr5 = copy(tr1)
+        for j in 1:300
+            (j - 0.5) > 150.0 && (tr5[:, j] .= 0.0)
+        end
+        res5 = path_angles(tr5, 150.0)
+        @test res5.ok == false
+
+        # 6a. No crossing: inoculum blob below + food halo above
+        tr6a = zeros(300, 300)
+        for j in 1:300, i in 1:300
+            x, y = i - 0.5, j - 0.5
+            if hypot(x - 65.0, y - 65.0) <= 40.0
+                tr6a[i, j] = 1.0
+            end
+            d_food = hypot(x - 235.0, y - 235.0)
+            if d_food <= 60.0
+                tr6a[i, j] = max(tr6a[i, j], 0.5 * exp(-d_food / 20.0))
+            end
+        end
+        res6a = path_angles(tr6a, 150.0)
+        @test res6a.ok == false
+        @test occursin("boundary", res6a.reason)
+        @test isnan(res6a.θ_below) && isnan(res6a.θ_above) && isnan(res6a.x_cross)
+
+        # 6b. Bent path (s = 0.5) plus faint food halo
+        tr6b = bent_trail(xs_half)
+        for j in 1:300, i in 1:300
+            d_food = hypot((i - 0.5) - 235.0, (j - 0.5) - 235.0)
+            if d_food <= 60.0
+                tr6b[i, j] += 0.01 * exp(-d_food / 20.0)
+            end
+        end
+        res6b = path_angles(tr6b, 150.0; exclude = [((65.0, 65.0), 20.0), ((235.0, 235.0), 20.0)])
+        @test res6b.ok == true
+        @test sin(res6b.θ_below) / sin(res6b.θ_above) ≈ 2.0 atol = 0.1
+        @test isempty(res6b.reason)
+
+        # 6c. Wide blob at y = 110 rejected by max_width
+        tr6c = bent_trail(xs_half)
+        j0_blob = round(Int, 110.0 + 0.5)
+        for j in (j0_blob - 1):(j0_blob + 1)
+            y = j - 0.5
+            x_path = 65.0 + (xs_half - 65.0) * (y - 65.0) / (150.0 - 65.0)
+            for i in 1:300
+                if abs((i - 0.5) - x_path) <= 20.0
+                    tr6c[i, j] = 1.0
+                end
+            end
+        end
+        res6c = path_angles(tr6c, 150.0)
+        @test res6c.n_levels_below == 2
+        @test res6c.ok == true
+
+        # 6d. Near-normal vertical line rejected
+        tr6d = zeros(300, 300)
+        for j in 1:300
+            y = j - 0.5
+            (65.0 <= y <= 235.0) || continue
+            for i in 149:151
+                tr6d[i, j] = 1.0
+            end
+        end
+        res6d = path_angles(tr6d, 150.0)
+        @test res6d.ok == false
+        @test occursin("near-normal", res6d.reason)
+        @test isnan(res6d.θ_below) && isnan(res6d.θ_above) && isnan(res6d.x_cross)
+    end
 end

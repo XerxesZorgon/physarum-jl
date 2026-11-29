@@ -45,7 +45,7 @@ function explorer_step!(m::ExplorerModel)::ExplorerModel
     m.step += 1
     motor_pass!(m.agents, m.owner, m.trail, m.layout.habitat, m.S, m.p, m.rng)
     sensory_pass!(m.agents, m.trail, m.layout.habitat, m.Wt, m.p, m.rng)
-    mean_filter!(m.trail, m.buf, m.layout.habitat)
+    mean_filter!(m.trail, m.buf, m.layout.habitat, m.p.field_boundary)
     decay!(m.trail, m.Λ, m.p.decayT)
     project_foods!(m.trail, m.layout.foods, m.cells, m.p.wProj)
     population_step!(m.agents, m.owner, m.layout.habitat, m.p, m.rng, m.step, m.next_id)

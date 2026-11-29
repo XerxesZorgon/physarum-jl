@@ -88,4 +88,21 @@ using .Explorer
         @test length(m.agents) == expected
         @test all(==(expected), counts)
     end
+
+    @testset "6. Absorbing boundary reduces total trail vs zeroflux" begin
+        layout = nakagaki_layout(arm_kind = :control)
+        p_zf = ExplorerParams(
+            W = layout.W, H = layout.H,
+            init_mode = :shrinkage, pop_mode = :shrinkage,
+            pct_pop = 50.0, max_steps = 100,
+            field_boundary = :zeroflux,
+        )
+        p_ab = ExplorerParams(p_zf; field_boundary = :absorbing)
+
+        m_zf = run_explorer(p_zf, layout; seed = 7)
+        m_ab = run_explorer(p_ab, layout; seed = 7)
+
+        @test m_ab.step == 100
+        @test sum(m_ab.trail) < sum(m_zf.trail)
+    end
 end

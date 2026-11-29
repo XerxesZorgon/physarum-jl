@@ -32,6 +32,7 @@ using .Explorer
         @test p.snapshot_every == 50
         @test p.node_radius == 11.0
         @test p.node_inc == 1.0
+        @test p.field_boundary == :zeroflux
     end
 
     @testset "Copy-with-overrides constructor" begin
@@ -84,5 +85,8 @@ using .Explorer
         @test ExplorerParams(pop_mode = :fixed) isa ExplorerParams
         @test ExplorerParams(pop_mode = :shrinkage) isa ExplorerParams
         @test ExplorerParams(pop_mode = :adaptive) isa ExplorerParams
+        @test ExplorerParams(field_boundary = :zeroflux) isa ExplorerParams
+        @test ExplorerParams(field_boundary = :absorbing) isa ExplorerParams
+        @test_throws ArgumentError ExplorerParams(field_boundary = :foo)
     end
 end

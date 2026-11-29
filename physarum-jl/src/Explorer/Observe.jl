@@ -1,6 +1,6 @@
 # src/Explorer/Observe.jl
 
-export boundary_crossing, Recorder, write_outputs
+export boundary_crossing, path_angles, Recorder, write_outputs
 
 const CrossingRow = NamedTuple{
     (:step, :region, :tw_mean, :tw_argmax, :occ_mean, :n_occ),
@@ -70,6 +70,175 @@ function boundary_crossing(
         occ_mean  = n_occ > 0 ? occ_sum / n_occ : NaN,
         n_occ     = n_occ,
     )
+end
+
+# ── Path angle measurement ───────────────────────────────────────────────────
+
+function _ols_line(ys::Vector{Float64}, xs::Vector{Float64})
+    n = length(ys)
+    ym = sum(ys) / n
+    xm = sum(xs) / n
+    num = 0.0
+    den = 0.0
+    for k in 1:n
+        dy = ys[k] - ym
+        num += dy * (xs[k] - xm)
+        den += dy * dy
+    end
+    b = num / den
+    return (xm - b * ym, b)
+end
+
+function _is_excluded(x::Float64, y::Float64, exclude)::Bool
+    for (c, r) in exclude
+        hypot(x - Float64(c[1]), y - Float64(c[2])) <= Float64(r) && return true
+    end
+    return false
+end
+
+function _strip_rows(yc::Float64, H::Int, half::Int)
+    j0 = round(Int, yc + 0.5)
+    return max(1, j0 - half):min(H, j0 + half)
+end
+
+function _strip_max(trail::AbstractMatrix{<:Real}, rows::UnitRange{Int}, exclude)::Float64
+    W = size(trail, 1)
+    m = 0.0
+    @inbounds for j in rows
+        y = j - 0.5
+        for i in 1:W
+            _is_excluded(i - 0.5, y, exclude) && continue
+            t = Float64(trail[i, j])
+            t > m && (m = t)
+        end
+    end
+    return m
+end
+
+function _sample_side(
+    trail::AbstractMatrix{<:Real},
+    strips::Vector{UnitRange{Int}},
+    T::Float64,
+    max_width::Float64,
+    exclude,
+)
+    W = size(trail, 1)
+    ys = Float64[]
+    xs = Float64[]
+    for rows in strips
+        isempty(rows) && continue
+        w_sum = 0.0
+        xw_sum = 0.0
+        @inbounds for j in rows
+            y = j - 0.5
+            for i in 1:W
+                _is_excluded(i - 0.5, y, exclude) && continue
+                t = Float64(trail[i, j])
+                if t >= T && t > 0.0
+                    w_sum += t
+                    xw_sum += t * (i - 0.5)
+                end
+            end
+        end
+        w_sum > 0.0 || continue
+
+        x_mean = xw_sum / w_sum
+        var_sum = 0.0
+        @inbounds for j in rows
+            y = j - 0.5
+            for i in 1:W
+                _is_excluded(i - 0.5, y, exclude) && continue
+                t = Float64(trail[i, j])
+                if t >= T && t > 0.0
+                    dx = (i - 0.5) - x_mean
+                    var_sum += t * dx * dx
+                end
+            end
+        end
+        sd = sqrt(max(0.0, var_sum / w_sum))
+        sd <= max_width || continue
+
+        push!(ys, 0.5 * ((first(rows) - 0.5) + (last(rows) - 0.5)))
+        push!(xs, x_mean)
+    end
+    return (ys, xs)
+end
+
+function path_angles(
+    trail::AbstractMatrix{<:Real},
+    boundary_y::Real;
+    offsets = (20, 40, 60),
+    band::Int = 3,
+    rel_threshold::Real = 0.05,
+    exclude = Tuple{NTuple{2,Float64},Float64}[],
+    max_width::Real = 10.0,
+    min_sin::Real = 0.05,
+)::NamedTuple{
+    (:θ_below, :θ_above, :x_cross, :ok, :n_levels_below, :n_levels_above, :reason),
+    Tuple{Float64,Float64,Float64,Bool,Int,Int,String},
+}
+    H = size(trail, 2)
+    by = Float64(boundary_y)
+    half = band ÷ 2
+
+    below_strips = UnitRange{Int}[_strip_rows(by - Float64(o), H, half) for o in offsets]
+    above_strips = UnitRange{Int}[_strip_rows(by + Float64(o), H, half) for o in offsets]
+    bnd_strip    = _strip_rows(by, H, half)
+
+    M = _strip_max(trail, bnd_strip, exclude)
+    for rows in below_strips
+        m = _strip_max(trail, rows, exclude)
+        m > M && (M = m)
+    end
+    for rows in above_strips
+        m = _strip_max(trail, rows, exclude)
+        m > M && (M = m)
+    end
+
+    if M <= 0.0
+        return (θ_below = NaN, θ_above = NaN, x_cross = NaN, ok = false,
+                n_levels_below = 0, n_levels_above = 0,
+                reason = "no trail in measurement strips")
+    end
+
+    T = Float64(rel_threshold) * M
+    mw = Float64(max_width)
+    yb, xb = _sample_side(trail, below_strips, T, mw, exclude)
+    ya, xa = _sample_side(trail, above_strips, T, mw, exclude)
+    nb, na = length(yb), length(ya)
+
+    if _strip_max(trail, bnd_strip, exclude) < T
+        return (θ_below = NaN, θ_above = NaN, x_cross = NaN, ok = false,
+                n_levels_below = nb, n_levels_above = na,
+                reason = "no above-threshold trail at the boundary (path has not crossed)")
+    end
+
+    if nb < 2
+        return (θ_below = NaN, θ_above = NaN, x_cross = NaN, ok = false,
+                n_levels_below = nb, n_levels_above = na,
+                reason = "fewer than 2 valid levels below")
+    end
+    if na < 2
+        return (θ_below = NaN, θ_above = NaN, x_cross = NaN, ok = false,
+                n_levels_below = nb, n_levels_above = na,
+                reason = "fewer than 2 valid levels above")
+    end
+
+    a_b, b_b = _ols_line(yb, xb)
+    a_a, b_a = _ols_line(ya, xa)
+    θ_b = atan(b_b)
+    θ_a = atan(b_a)
+
+    ms = Float64(min_sin)
+    if abs(sin(θ_b)) < ms || abs(sin(θ_a)) < ms
+        return (θ_below = NaN, θ_above = NaN, x_cross = NaN, ok = false,
+                n_levels_below = nb, n_levels_above = na,
+                reason = "near-normal angle (|sin θ| < min_sin)")
+    end
+
+    x_cross = 0.5 * ((a_b + b_b * by) + (a_a + b_a * by))
+    return (θ_below = θ_b, θ_above = θ_a, x_cross = x_cross, ok = true,
+            n_levels_below = nb, n_levels_above = na, reason = "")
 end
 
 # ── Recorder ─────────────────────────────────────────────────────────────────

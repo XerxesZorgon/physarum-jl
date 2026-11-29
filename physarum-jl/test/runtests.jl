@@ -15,4 +15,5 @@ using Test, Agents, PhysarumSim
     include("explorer/test_layouts.jl")
     include("explorer/test_explorer.jl")
     include("explorer/test_observe.jl")
+    include("explorer/test_fingerprint.jl")
 end

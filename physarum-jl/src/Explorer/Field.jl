@@ -19,7 +19,7 @@ function food_cells(foods::Vector{Food}, W::Integer, H::Integer)::Vector{Vector{
     return [findall(food_mask(f, Int(W), Int(H))) for f in foods]
 end
 
-function mean_filter!(trail::Matrix{Float64}, buf::Matrix{Float64}, habitat::BitMatrix)
+function _mean_filter_zeroflux!(trail::Matrix{Float64}, buf::Matrix{Float64}, habitat::BitMatrix)
     copy!(buf, trail)
     W, H = size(trail)
     @inbounds for j in 1:H, i in 1:W
@@ -39,6 +39,36 @@ function mean_filter!(trail::Matrix{Float64}, buf::Matrix{Float64}, habitat::Bit
         trail[i, j] = s / n
     end
     return trail
+end
+
+function _mean_filter_absorbing!(trail::Matrix{Float64}, buf::Matrix{Float64}, habitat::BitMatrix)
+    copy!(buf, trail)
+    W, H = size(trail)
+    @inbounds for j in 1:H, i in 1:W
+        if !habitat[i, j]
+            trail[i, j] = 0.0
+            continue
+        end
+        s = 0.0
+        for dj in -1:1, di in -1:1
+            ni, nj = i + di, j + dj
+            if 1 <= ni <= W && 1 <= nj <= H && habitat[ni, nj]
+                s += buf[ni, nj]
+            end
+        end
+        trail[i, j] = s / 9.0
+    end
+    return trail
+end
+
+function mean_filter!(trail::Matrix{Float64}, buf::Matrix{Float64}, habitat::BitMatrix, boundary::Symbol = :zeroflux)
+    if boundary == :zeroflux
+        return _mean_filter_zeroflux!(trail, buf, habitat)
+    elseif boundary == :absorbing
+        return _mean_filter_absorbing!(trail, buf, habitat)
+    else
+        throw(ArgumentError("boundary must be :zeroflux or :absorbing; got :$boundary"))
+    end
 end
 
 function decay!(trail::Matrix{Float64}, Λ::Matrix{Float64}, decayT::Real)

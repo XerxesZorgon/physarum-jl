@@ -1,6 +1,7 @@
 # src/Explorer/Layouts.jl
 
-export Layout, open_layout, foods_polygon, foods_random, foods_list, nakagaki_layout, init_agents
+export Layout, open_layout, foods_polygon, foods_random, foods_list, nakagaki_layout,
+       corner_layout, least_time_crossing, init_agents
 
 const DEFAULT_INOCULUM_R  = 5.0
 const MAX_FOOD_REJECTIONS = 10_000
@@ -107,6 +108,63 @@ function nakagaki_layout(;
     lit_shape = RegionHalfPlane((0.0, H_int * (1.0 - lf)), (0.0, 1.0))
     regions = arm(arm_kind; shape = lit_shape, s = s, w = w, λ = λ)
     return open_layout(W_int, H_int; foods = foods, regions = regions)
+end
+
+# ── Corner layout and Fermat least-time crossing ─────────────────────────────
+
+function corner_layout(;
+    W::Integer = 300,
+    H::Integer = 300,
+    start::NTuple{2,<:Real} = (65.0, 65.0),
+    food::NTuple{2,<:Real} = (235.0, 235.0),
+    boundary_y::Real = 150.0,
+    arm_kind::Symbol = :control,
+    s::Real = 0.5,
+    w::Real = 0.2,
+    λ::Real = 2.0,
+    food_radius::Real = 8.0,
+    strength::Real = 1.0,
+    inoculum_r::Real = DEFAULT_INOCULUM_R,
+)::Layout
+    by = Float64(boundary_y)
+    (start[2] < by < food[2]) ||
+        throw(ArgumentError("Requires start[2] < boundary_y < food[2]; got $(start[2]), $by, $(food[2])"))
+    foods = [Food(food[1], food[2], food_radius, strength)]
+    regions = arm(arm_kind; shape = RegionHalfPlane((0.0, by), (0.0, 1.0)), s = s, w = w, λ = λ)
+    return open_layout(W, H; foods = foods, regions = regions, inoculum = start, inoculum_r = inoculum_r)
+end
+
+function least_time_crossing(
+    start::NTuple{2,<:Real},
+    food::NTuple{2,<:Real},
+    boundary_y::Real,
+    v_below::Real,
+    v_above::Real,
+)::Float64
+    xs, ys = Float64(start[1]), Float64(start[2])
+    xf, yf = Float64(food[1]), Float64(food[2])
+    yb = Float64(boundary_y)
+    vb, va = Float64(v_below), Float64(v_above)
+
+    (ys < yb < yf) || throw(ArgumentError("Requires start[2] < boundary_y < food[2]; got $ys, $yb, $yf"))
+    (vb > 0.0 && va > 0.0) || throw(ArgumentError("Speeds must be positive; got v_below=$vb, v_above=$va"))
+
+    xs == xf && return xs
+
+    lo, hi = min(xs, xf), max(xs, xf)
+    dy_b = yb - ys
+    dy_a = yf - yb
+    for _ in 1:200
+        mid = 0.5 * (lo + hi)
+        g = (mid - xs) / (vb * hypot(mid - xs, dy_b)) - (xf - mid) / (va * hypot(xf - mid, dy_a))
+        if g < 0.0
+            lo = mid
+        else
+            hi = mid
+        end
+        (hi - lo) < 1e-12 && break
+    end
+    return 0.5 * (lo + hi)
 end
 
 # ── Agent initialisation ─────────────────────────────────────────────────────

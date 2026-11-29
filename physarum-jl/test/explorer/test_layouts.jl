@@ -100,4 +100,47 @@ using .Explorer
         @test all(habitat[floor(Int, a.x) + 1, floor(Int, a.y) + 1] for a in agents)
         @test all(owner[1:50, :] .== Int32(0))
     end
+
+    @testset "corner layout" begin
+        start = (65.0, 65.0)
+        food = (235.0, 235.0)
+        by = 150.0
+
+        @test least_time_crossing(start, food, by, 1.0, 1.0) ≈ 150.0 atol = 1e-3
+        @test least_time_crossing(start, food, by, 1.0, 0.75) ≈ 172.993 atol = 1e-3
+        x_half = least_time_crossing(start, food, by, 1.0, 0.5)
+        @test x_half ≈ 195.7525 atol = 1e-3
+        @test least_time_crossing(start, food, by, 1.0, 1 / 3) ≈ 209.5034 atol = 1e-3
+
+        @test least_time_crossing(start, food, by, 0.4, 0.4) ≈ 150.0 atol = 1e-9
+        @test least_time_crossing(start, food, by, 0.5, 1.0) < 150.0
+
+        sin_below = (x_half - start[1]) / hypot(x_half - start[1], by - start[2])
+        sin_above = (food[1] - x_half) / hypot(food[1] - x_half, food[2] - by)
+        @test sin_below / sin_above ≈ 2.0 atol = 1e-6
+
+        lay_speed = corner_layout(arm_kind = :speed)
+        @test length(lay_speed.foods) == 1
+        rmask = shape_mask(lay_speed.regions[1].shape, 300, 300)
+        fmask = food_mask(lay_speed.foods[1], 300, 300)
+        @test all(rmask[fmask])
+        inoc_i, inoc_j = floor(Int, lay_speed.inoculum[1]) + 1, floor(Int, lay_speed.inoculum[2]) + 1
+        @test !rmask[inoc_i, inoc_j]
+        S, _, _ = factor_maps(lay_speed.regions, 300, 300)
+        @test all(S[:, 151:300] .== 0.5)
+        @test all(S[:, 1:150] .== 1.0)
+        @test isempty(corner_layout(arm_kind = :control).regions)
+
+        @test_throws ArgumentError corner_layout(start = (65.0, 160.0))
+        @test_throws ArgumentError least_time_crossing((65.0, 160.0), food, by, 1.0, 0.5)
+        @test_throws ArgumentError least_time_crossing(start, food, by, 1.0, 0.0)
+
+        p = ExplorerParams(init_mode = :inoculum, pop_mode = :adaptive, max_steps = 20)
+        m = init_model(p, corner_layout(arm_kind = :both); seed = 1)
+        for _ in 1:20
+            explorer_step!(m)
+        end
+        @test m.step == 20
+        @test count(!=(0), m.owner) == length(m.agents)
+    end
 end
