@@ -1,0 +1,301 @@
+# src/FrontVein/Layouts.jl
+
+const DEFAULT_W           = 300
+const DEFAULT_H           = 300
+const INOC_RADIUS         = 5.0
+
+const CENTRE_INOCULUM     = (150.0, 150.0)
+const CORNER_INOCULUM     = (65.0, 65.0)
+const CORNER_TARGET       = (235.0, 235.0)
+
+const U_DEFAULT_WIDTH     = 25
+const U_MARGIN            = 20
+const U_OUTER_HEIGHT      = 88
+const U_ARM_GAP           = 100
+
+const SNAKE_DEFAULT_WIDTH = 25
+const SNAKE_MARGIN        = 30
+
+const STEP_AXIAL          = 1.0
+const STEP_DIAG           = sqrt(2.0)
+const OFFSETS_8           = (
+    ( 1,  0, STEP_AXIAL),
+    (-1,  0, STEP_AXIAL),
+    ( 0,  1, STEP_AXIAL),
+    ( 0, -1, STEP_AXIAL),
+    ( 1,  1, STEP_DIAG),
+    ( 1, -1, STEP_DIAG),
+    (-1,  1, STEP_DIAG),
+    (-1, -1, STEP_DIAG),
+)
+
+struct FVLayout
+    habitat::BitMatrix
+    inoculum::Tuple{Float64,Float64}
+    inoc_radius::Float64
+    target::Union{Nothing,Tuple{Float64,Float64}}
+    name::String
+end
+
+"""
+    layout_centre(; W = 300, H = 300)
+
+Open `W × H` arena with all cells habitable, inoculum at the centre `(W/2, H/2)`
+(`(150.0, 150.0)` for `300 × 300`), radius `INOC_RADIUS` (5 cells), and no target.
+"""
+function layout_centre(; W::Integer = DEFAULT_W, H::Integer = DEFAULT_H)::FVLayout
+    W_i, H_i = Int(W), Int(H)
+    (W_i > 0 && H_i > 0) || throw(ArgumentError("W and H must be positive; got ($W_i, $H_i)"))
+    inoc = (W_i == DEFAULT_W && H_i == DEFAULT_H) ? CENTRE_INOCULUM : (W_i / 2.0, H_i / 2.0)
+    return FVLayout(trues(W_i, H_i), inoc, INOC_RADIUS, nothing, "centre")
+end
+
+"""
+    layout_corner(; W = 300, H = 300)
+
+Open `W × H` arena with all cells habitable, inoculum at `(65.0, 65.0)` and
+target at `(235.0, 235.0)` (for default `300 × 300`).
+"""
+function layout_corner(; W::Integer = DEFAULT_W, H::Integer = DEFAULT_H)::FVLayout
+    W_i, H_i = Int(W), Int(H)
+    (W_i > 0 && H_i > 0) || throw(ArgumentError("W and H must be positive; got ($W_i, $H_i)"))
+    (1.0 <= CORNER_INOCULUM[1] <= W_i && 1.0 <= CORNER_INOCULUM[2] <= H_i) ||
+        throw(ArgumentError("CORNER_INOCULUM $CORNER_INOCULUM outside ($W_i, $H_i)"))
+    (1.0 <= CORNER_TARGET[1] <= W_i && 1.0 <= CORNER_TARGET[2] <= H_i) ||
+        throw(ArgumentError("CORNER_TARGET $CORNER_TARGET outside ($W_i, $H_i)"))
+    return FVLayout(trues(W_i, H_i), CORNER_INOCULUM, INOC_RADIUS, CORNER_TARGET, "corner")
+end
+
+"""
+    layout_ucorridor(; width = 25, W = 300, H = 300)
+
+U-shaped corridor of constant lane width `width` inside a `W × H` grid with at least
+`U_MARGIN` (20) cells of margin on every side.
+
+Geometry (all constants in `Layouts.jl`):
+- Outer height `U_OUTER_HEIGHT = 88`, vertically centred (`y ∈ 107:194` for `H = 300`,
+  106-cell margin bottom and top).
+- Two vertical arms of width `width`, separated by an inner wall of `U_ARM_GAP = 100` cells
+  (outer width `2 * width + U_ARM_GAP = 150`, horizontally centred at `x ∈ 76:225` for
+  `W = 300`, left arm `x ∈ 76:100`, right arm `x ∈ 201:225`, 75-cell margin left and right).
+- Bottom horizontal bar of height `width` (`y ∈ 107:131`, `x ∈ 76:225`) joining the two arms.
+- Inoculum at the top of the left arm centred in the lane: `(cx_left, y_top_1 - (width - 1)/2)`
+  (`(88.0, 182.0)` for defaults); target symmetrically at the top of the right arm
+  (`(213.0, 182.0)` for defaults).
+- Default centre-line length `251.0`, shortest geodesic path `179 + 24√2 ≈ 212.94`,
+  ratio `≈ 1.1787` (matching Schenz's 1.18).
+"""
+function layout_ucorridor(;
+    width::Integer = U_DEFAULT_WIDTH,
+    W::Integer = DEFAULT_W,
+    H::Integer = DEFAULT_H,
+)::FVLayout
+    w, W_i, H_i = Int(width), Int(W), Int(H)
+    w > 0 || throw(ArgumentError("width must be positive; got $w"))
+    outer_w = 2 * w + U_ARM_GAP
+    W_i >= outer_w + 2 * U_MARGIN ||
+        throw(ArgumentError("W=$W_i too small for U corridor outer width $outer_w with margin $U_MARGIN"))
+    H_i >= U_OUTER_HEIGHT + 2 * U_MARGIN ||
+        throw(ArgumentError("H=$H_i too small for U corridor outer height $U_OUTER_HEIGHT with margin $U_MARGIN"))
+    U_OUTER_HEIGHT > w ||
+        throw(ArgumentError("width=$w must be smaller than U_OUTER_HEIGHT=$U_OUTER_HEIGHT"))
+
+    x_left_0  = div(W_i - outer_w, 2) + 1
+    x_left_1  = x_left_0 + w - 1
+    x_right_0 = x_left_1 + U_ARM_GAP + 1
+    x_right_1 = x_right_0 + w - 1
+
+    y_bot_0 = div(H_i - U_OUTER_HEIGHT, 2) + 1
+    y_bot_1 = y_bot_0 + w - 1
+    y_top_1 = y_bot_0 + U_OUTER_HEIGHT - 1
+
+    hab = falses(W_i, H_i)
+    hab[x_left_0:x_left_1, y_bot_0:y_top_1]   .= true
+    hab[x_right_0:x_right_1, y_bot_0:y_top_1] .= true
+    hab[x_left_0:x_right_1, y_bot_0:y_bot_1]  .= true
+
+    half_span = (w - 1) / 2.0
+    cx_left   = x_left_0 + half_span
+    cx_right  = x_right_0 + half_span
+    cy_top    = y_top_1 - half_span
+
+    return FVLayout(hab, (cx_left, cy_top), INOC_RADIUS, (cx_right, cy_top), "ucorridor")
+end
+
+"""
+    layout_snake(; width = 25, W = 300, H = 300)
+
+Serpentine corridor of constant lane width `width` with 4 right-angle turns inside a `W × H`
+grid with margin `SNAKE_MARGIN = 30` on every side (`x ∈ 31:270`, `y ∈ 31:270` for `300 × 300`).
+
+Geometry: three horizontal arms (bottom, middle, top) connected by a right vertical leg
+(bottom → middle) and a left vertical leg (middle → top). Inoculum sits at the left end of the
+bottom arm centred in the lane (`(43.0, 43.0)` for defaults); target sits at the right end of
+the top arm (`(258.0, 258.0)` for defaults).
+"""
+function layout_snake(;
+    width::Integer = SNAKE_DEFAULT_WIDTH,
+    W::Integer = DEFAULT_W,
+    H::Integer = DEFAULT_H,
+)::FVLayout
+    w, W_i, H_i = Int(width), Int(W), Int(H)
+    w > 0 || throw(ArgumentError("width must be positive; got $w"))
+    W_i >= 2 * w + 2 * SNAKE_MARGIN + 1 ||
+        throw(ArgumentError("W=$W_i too small for snake corridor with width=$w and margin=$SNAKE_MARGIN"))
+    H_i >= 3 * w + 2 * SNAKE_MARGIN + 2 ||
+        throw(ArgumentError("H=$H_i too small for snake corridor with width=$w and margin=$SNAKE_MARGIN"))
+
+    x_0 = SNAKE_MARGIN + 1
+    x_1 = W_i - SNAKE_MARGIN
+    y_0 = SNAKE_MARGIN + 1
+    y_1 = H_i - SNAKE_MARGIN
+
+    y_bot_0 = y_0
+    y_bot_1 = y_bot_0 + w - 1
+    y_top_1 = y_1
+    y_top_0 = y_top_1 - w + 1
+    y_mid_0 = div(y_bot_0 + y_top_0, 2)
+    y_mid_1 = y_mid_0 + w - 1
+
+    hab = falses(W_i, H_i)
+    hab[x_0:x_1, y_bot_0:y_bot_1]               .= true  # bottom horizontal arm
+    hab[(x_1 - w + 1):x_1, y_bot_0:y_mid_1]     .= true  # right vertical connector
+    hab[x_0:x_1, y_mid_0:y_mid_1]               .= true  # middle horizontal arm
+    hab[x_0:(x_0 + w - 1), y_mid_0:y_top_1]     .= true  # left vertical connector
+    hab[x_0:x_1, y_top_0:y_top_1]               .= true  # top horizontal arm
+
+    half_span = (w - 1) / 2.0
+    inoc      = (x_0 + half_span, y_bot_0 + half_span)
+    target    = (x_1 - half_span, y_top_1 - half_span)
+
+    return FVLayout(hab, inoc, INOC_RADIUS, target, "snake")
+end
+
+# ── Binary min-heap helpers for 8-connected Dijkstra ─────────────────────────
+
+@inline function _heap_push!(keys::Vector{Float64}, vals::Vector{Int}, k::Float64, v::Int)
+    push!(keys, k)
+    push!(vals, v)
+    i = length(keys)
+    @inbounds while i > 1
+        p = i >> 1
+        if keys[i] < keys[p]
+            keys[i], keys[p] = keys[p], keys[i]
+            vals[i], vals[p] = vals[p], vals[i]
+            i = p
+        else
+            break
+        end
+    end
+end
+
+@inline function _heap_pop!(keys::Vector{Float64}, vals::Vector{Int})::Tuple{Float64,Int}
+    @inbounds begin
+        rk, rv = keys[1], vals[1]
+        lk, lv = pop!(keys), pop!(vals)
+        n = length(keys)
+        if n > 0
+            keys[1], vals[1] = lk, lv
+            i = 1
+            while true
+                l = i << 1
+                l > n && break
+                r = l + 1
+                s = (r <= n && keys[r] < keys[l]) ? r : l
+                if keys[s] < keys[i]
+                    keys[i], keys[s] = keys[s], keys[i]
+                    vals[i], vals[s] = vals[s], vals[i]
+                    i = s
+                else
+                    break
+                end
+            end
+        end
+        return (rk, rv)
+    end
+end
+
+"""
+    shortest_path_length(layout::FVLayout) -> Float64
+
+Geodesic distance from `layout.inoculum` to `layout.target` inside `layout.habitat`,
+computed with 8-connected Dijkstra on cell centres (axial cost 1, diagonal cost √2).
+A diagonal step is permitted only when both adjacent axial cells lie inside the habitat
+(preventing corner cutting). Throws `ArgumentError` if `layout.target === nothing` or
+if the inoculum/target cell lies outside the habitat.
+"""
+function shortest_path_length(layout::FVLayout)::Float64
+    layout.target === nothing &&
+        throw(ArgumentError("shortest_path_length requires a target; layout '$(layout.name)' has target === nothing"))
+
+    hab = layout.habitat
+    W, H = size(hab)
+    sx, sy = round(Int, layout.inoculum[1]), round(Int, layout.inoculum[2])
+    tx, ty = round(Int, layout.target[1]),   round(Int, layout.target[2])
+
+    (1 <= sx <= W && 1 <= sy <= H && hab[sx, sy]) ||
+        throw(ArgumentError("inoculum cell ($sx, $sy) is outside habitat"))
+    (1 <= tx <= W && 1 <= ty <= H && hab[tx, ty]) ||
+        throw(ArgumentError("target cell ($tx, $ty) is outside habitat"))
+
+    (sx == tx && sy == ty) && return 0.0
+
+    dist = fill(Inf, W, H)
+    dist[sx, sy] = 0.0
+    src_idx = sx + (sy - 1) * W
+    tgt_idx = tx + (ty - 1) * W
+
+    heap_d = Float64[0.0]
+    heap_u = Int[src_idx]
+
+    @inbounds while !isempty(heap_d)
+        d, u = _heap_pop!(heap_d, heap_u)
+        u == tgt_idx && return d
+        x = mod1(u, W)
+        y = div(u - 1, W) + 1
+        d > dist[x, y] && continue
+
+        for (dx, dy, step_cost) in OFFSETS_8
+            nx = x + dx
+            ny = y + dy
+            (1 <= nx <= W && 1 <= ny <= H && hab[nx, ny]) || continue
+            if dx != 0 && dy != 0
+                (hab[x + dx, y] && hab[x, y + dy]) || continue
+            end
+            nd = d + step_cost
+            if nd < dist[nx, ny]
+                dist[nx, ny] = nd
+                _heap_push!(heap_d, heap_u, nd, nx + (ny - 1) * W)
+            end
+        end
+    end
+
+    return Inf
+end
+
+"""
+    centre_line_length(layout::FVLayout) -> Float64
+
+Piecewise-straight centre-line length from inoculum to target for corridor layouts
+(`"ucorridor"` and `"snake"`), computed analytically from the corridor geometry constants.
+"""
+function centre_line_length(layout::FVLayout)::Float64
+    layout.target === nothing &&
+        throw(ArgumentError("centre_line_length requires a target; layout '$(layout.name)' has target === nothing"))
+    _, H = size(layout.habitat)
+    if layout.name == "ucorridor"
+        y_bot_0 = div(H - U_OUTER_HEIGHT, 2) + 1
+        y_top_1 = y_bot_0 + U_OUTER_HEIGHT - 1
+        cy_top  = layout.inoculum[2]
+        cy_bot  = (y_bot_0 + y_top_1) - cy_top
+        arm_drop = cy_top - cy_bot
+        bar_span = abs(layout.target[1] - layout.inoculum[1])
+        return 2.0 * arm_drop + bar_span
+    elseif layout.name == "snake"
+        dx = abs(layout.target[1] - layout.inoculum[1])
+        dy = abs(layout.target[2] - layout.inoculum[2])
+        return 3.0 * dx + dy
+    else
+        throw(ArgumentError("centre_line_length is only defined for \"ucorridor\" and \"snake\"; got \"$(layout.name)\""))
+    end
+end
