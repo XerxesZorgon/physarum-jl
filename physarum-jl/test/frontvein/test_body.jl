@@ -300,4 +300,104 @@ using .FrontVein
         deliver_and_fill!(body_cc, counter_cc, net_cc, [1, 2], [0.0, 3.0], lay_cc, p_cc)
         @test counter_cc[3, 3] ≈ 0.1 atol = 1e-12
     end
+
+    @testset "Spatial fill field: two-region strip (hand-computed thresholds & surplus)" begin
+        # 10 x 5 strip: left half x <= 5 has fill = 308 (threshold 1/308),
+        # right half x > 5 has fill = 154 (threshold 1/154 = 2/308).
+        W, H = 10, 5
+        hab = trues(W, H)
+        fill_field = Matrix{Float64}(undef, W, H)
+        fill_field[1:5, :] .= 308.0
+        fill_field[6:10, :] .= 154.0
+        p = FrontVeinParams(W = W, H = H, n_nodes = 20, fill = fill_field)
+
+        # Two isolated seed cells far enough apart that their 8-neighbourhoods do not overlap:
+        # Left seed at (2, 3), feed boundary cell cL = (3, 3) (7 empty 8-neighbours in x in 2:4).
+        # Right seed at (9, 3), feed boundary cell cR = (8, 3) (7 empty 8-neighbours in x in 7:9).
+        body = falses(W, H)
+        body[2, 3] = true
+        body[9, 3] = true
+        counter = zeros(W, H)
+
+        is_bnd = falses(W, H)
+        bnd = Tuple{Int,Int}[]
+        FrontVein._empty_boundary!(is_bnd, bnd, body, hab)
+        dist = fill(Inf, W * H)
+        cell_steps = zeros(UInt64, W * H)
+        fb_stamp = Int[]
+        fb_heap_d = Float64[]
+        fb_heap_i = Int[]
+
+        # Constant supply per step: s = 1/1024 (exact in binary floating-point).
+        # Left threshold 1/308: 3/1024 < 1/308 < 4/1024 -> joins on step 4,
+        #   surplus_L = 4/1024 - 1/308 = 13/19712, split equally across 7 neighbours.
+        # Right threshold 1/154: 6/1024 < 1/154 < 7/1024 -> joins on step 7,
+        #   surplus_R = 7/1024 - 1/154 = 27/78848, split equally across 7 neighbours.
+        s = 1.0 / 1024.0
+        expected_surplus_L = 13.0 / 19712.0
+        expected_surplus_R = 27.0 / 78848.0
+
+        for step in 1:7
+            !body[3, 3] && (counter[3, 3] += s)
+            !body[8, 3] && (counter[8, 3] += s)
+            FrontVein._empty_boundary!(is_bnd, bnd, body, hab)
+            FrontVein._fill_and_carry_surplus!(
+                body, counter, hab, is_bnd, bnd, dist, cell_steps,
+                fb_stamp, fb_heap_d, fb_heap_i, 0, p,
+            )
+            if step < 4
+                @test !body[3, 3]
+                @test !body[8, 3]
+                @test count(body) == 2
+            elseif step < 7
+                @test body[3, 3]
+                @test !body[8, 3]
+                @test count(body) == 3
+            else
+                @test body[3, 3]
+                @test body[8, 3]
+                @test count(body) == 4
+            end
+        end
+
+        @test count(body[1:5, :]) == 2
+        @test count(body[6:10, :]) == 2
+        @test counter[3, 3] == 0.0
+        @test counter[8, 3] == 0.0
+
+        left_nbrs  = [(2, 2), (2, 4), (3, 2), (3, 4), (4, 2), (4, 3), (4, 4)]
+        right_nbrs = [(7, 2), (7, 3), (7, 4), (8, 2), (8, 4), (9, 2), (9, 4)]
+        @test all(isapprox(counter[i, j], expected_surplus_L / 7.0; atol = 1e-15) for (i, j) in left_nbrs)
+        @test all(isapprox(counter[i, j], expected_surplus_R / 7.0; atol = 1e-15) for (i, j) in right_nbrs)
+        @test isapprox(sum(counter[1:5, :]), expected_surplus_L; atol = 1e-15)
+        @test isapprox(sum(counter[6:10, :]), expected_surplus_R; atol = 1e-15)
+    end
+
+    @testset "Spatial fill field: mass conservation over short run" begin
+        W, H = 40, 40
+        lay = layout_centre(W = W, H = H)
+        fill_field = Matrix{Float64}(undef, W, H)
+        fill_field[1:20, :] .= 308.0
+        fill_field[21:40, :] .= 154.0
+        p = FrontVeinParams(W = W, H = H, n_nodes = 400, seed = 1,
+                            fill = fill_field, dt = 0.1, Q0 = 1.0, mode = :flux)
+        m = FrontVein.init_model(p, lay)
+        init_mask = copy(m.body)
+        total_delivered = 0.0
+
+        for _ in 1:30
+            status = fv_step!(m)
+            @test status == :ok
+            total_delivered += sum(m.J) * p.dt
+        end
+
+        newly_filled = m.body .& .!init_mask
+        @test count(newly_filled[1:20, :]) > 0
+        @test count(newly_filled[21:40, :]) > 0
+
+        spent = sum(1.0 / FrontVein.fill_at(p, I[1], I[2]) for I in findall(newly_filled))
+        carried = sum(m.counter)
+        @test total_delivered > 0.0
+        @test abs((spent + carried) - total_delivered) / total_delivered < 1e-12
+    end
 end

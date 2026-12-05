@@ -83,4 +83,53 @@ using .FrontVein
             @test occursin("oscillation not implemented", err.msg)
         end
     end
+
+    @testset "Spatial fill field and fill_at accessor" begin
+        # Scalar default and integer conversion
+        p_def = FrontVeinParams()
+        @test p_def.fill === 308.0
+        @test FrontVein.fill_at(p_def, 1, 1) === 308.0
+        @test FrontVein.fill_at(p_def, 150, 150) === 308.0
+        p_int = FrontVeinParams(fill = 154)
+        @test p_int.fill === 154.0
+        @test FrontVein.fill_at(p_int, 5, 7) === 154.0
+
+        # Valid W x H field accepted and indexed by (i, j)
+        W, H = 10, 8
+        field = fill(308.0, W, H)
+        field[6:10, :] .= 154.0
+        p_field = FrontVeinParams(W = W, H = H, fill = field)
+        @test p_field.fill isa Matrix{Float64}
+        @test size(p_field.fill) == (W, H)
+        @test FrontVein.fill_at(p_field, 1, 1) == 308.0
+        @test FrontVein.fill_at(p_field, 5, 8) == 308.0
+        @test FrontVein.fill_at(p_field, 6, 1) == 154.0
+        @test FrontVein.fill_at(p_field, 10, 8) == 154.0
+
+        # Keyword copy constructor preserves field
+        p_copy = FrontVeinParams(p_field; r = 0.075)
+        @test p_copy.r == 0.075
+        @test FrontVein.fill_at(p_copy, 6, 4) == 154.0
+
+        # Invalid scalar fill (NaN / Inf)
+        @test_throws ArgumentError FrontVeinParams(fill = NaN)
+        @test_throws ArgumentError FrontVeinParams(fill = Inf)
+
+        # Wrong-size fields throw ArgumentError
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = fill(308.0, W - 1, H))
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = fill(308.0, W, H + 1))
+
+        # Negative, zero, NaN, and Inf entries throw ArgumentError
+        f_neg = copy(field); f_neg[3, 4] = -1.0
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = f_neg)
+
+        f_zero = copy(field); f_zero[7, 2] = 0.0
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = f_zero)
+
+        f_nan = copy(field); f_nan[2, 2] = NaN
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = f_nan)
+
+        f_inf = copy(field); f_inf[8, 6] = Inf
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = f_inf)
+    end
 end

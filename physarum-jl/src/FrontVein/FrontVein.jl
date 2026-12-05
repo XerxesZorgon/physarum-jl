@@ -54,7 +54,7 @@ include("Observe.jl")
 
 export FrontVeinParams,
        FVLayout,
-       layout_centre, layout_corner, layout_ucorridor, layout_snake,
+       layout_centre, layout_corner, layout_ucorridor, layout_snake, snell_layout,
        shortest_path_length, centre_line_length,
        FVNetwork, build_network,
        solve_flow!,
@@ -64,6 +64,7 @@ export FrontVeinParams,
        count_components_8, count_holes_4,
        front_radius_profile, flux_concentration, vein_graph_metrics, main_vein_path,
        least_resistance_path, thick_mask, trunk_reach,
+       region_front_speed, side_angles, crossing_x, fermat_crossing, snell_residual,
        Recorder, write_outputs
 
 end # module FrontVein

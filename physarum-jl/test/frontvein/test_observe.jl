@@ -315,4 +315,74 @@ end
         @test tr_empty.frontier_node == 0
         @test isempty(tr_empty.path)
     end
+
+    @testset "Snell observables (M16)" begin
+        A = (80.0, 50.0)
+        B = (220.0, 250.0)
+        yb = 150.0
+
+        # Fermat crossing hand-computed values and Snell sine ratio
+        x_21 = fermat_crossing(A, B, yb, 2, 1)
+        x_12 = fermat_crossing(A, B, yb, 1, 2)
+        x_11 = fermat_crossing(A, B, yb, 1, 1)
+        @test x_21 ≈ 181.8159015436 atol = 1e-6
+        @test x_12 ≈ 118.1840984564 atol = 1e-6
+        @test x_11 ≈ 150.0 atol = 1e-6
+
+        for (xc, v1, v2) in ((x_21, 2.0, 1.0), (x_12, 1.0, 2.0))
+            θ1 = atand(xc - A[1], yb - A[2])
+            θ2 = atand(B[1] - xc, B[2] - yb)
+            @test sind(θ1) / sind(θ2) ≈ v1 / v2 atol = 1e-8
+        end
+
+        # Bent path: (80, 50) -> (170, 150) -> (220, 250) sampled at every integer y in 50:250
+        bent_path = Tuple{Float64,Float64}[
+            y <= 150 ?
+                (80.0 + (170.0 - 80.0) * (y - 50) / 100.0, Float64(y)) :
+                (170.0 + (220.0 - 170.0) * (y - 150) / 100.0, Float64(y))
+            for y in 50:250
+        ]
+        @test crossing_x(bent_path, yb) ≈ 170.0 atol = 1e-9
+        θ1_b, θ2_b = side_angles(bent_path, yb)
+        @test θ1_b ≈ 41.98721250 atol = 1e-6
+        @test θ2_b ≈ 26.56505118 atol = 1e-6
+        @test snell_residual(θ1_b, θ2_b, 2, 1) ≈ 7.02398722 atol = 1e-6
+        @test snell_residual(θ1_b, θ2_b, 1, 1) ≈ -15.42216132 atol = 1e-6
+
+        # Straight path: (80, 50) -> (220, 250) sampled at every integer y in 50:250
+        straight_path = Tuple{Float64,Float64}[
+            (80.0 + (220.0 - 80.0) * (y - 50) / 200.0, Float64(y))
+            for y in 50:250
+        ]
+        @test crossing_x(straight_path, yb) ≈ 150.0 atol = 1e-9
+        θ1_s, θ2_s = side_angles(straight_path, yb)
+        @test θ1_s ≈ 34.99202020 atol = 1e-6
+        @test θ2_s ≈ 34.99202020 atol = 1e-6
+        @test snell_residual(θ1_s, θ2_s, 1, 1) ≈ 0.0 atol = 1e-9
+
+        # Critical-angle / NaN cases
+        @test isnan(snell_residual(80.0, 10.0, 1, 2))
+        @test isnan(crossing_x([(80.0, 50.0), (100.0, 100.0)], yb))
+        s1_nan, s2_nan = side_angles([(80.0, 140.0), (90.0, 160.0)], yb)
+        @test isnan(s1_nan)
+        @test isnan(s2_nan)
+
+        # Front speed in a 300 x 300 all-habitat grid
+        hab = trues(300, 300)
+        body1 = falses(300, 300)
+        body2 = falses(300, 300)
+        body1[:, 1:30] .= true
+        body2[:, 1:40] .= true
+
+        reg_all = trues(300, 300)
+        @test region_front_speed(body1, body2, hab, reg_all, 5) === 2.0
+
+        reg_sub = falses(300, 300)
+        reg_sub[1:100, :] .= true
+        @test region_front_speed(body1, body2, hab, reg_sub, 5) === 2.0
+
+        # Empty-frontier case returns NaN
+        @test isnan(region_front_speed(falses(300, 300), falses(300, 300), hab, reg_all, 5))
+        @test isnan(region_front_speed(trues(300, 300), trues(300, 300), hab, reg_all, 5))
+    end
 end

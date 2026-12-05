@@ -160,4 +160,82 @@ end
         lay_diag = FVLayout(hab_diag, (1.0, 1.0), 1.0, (2.0, 2.0), "diag")
         @test isinf(shortest_path_length(lay_diag))
     end
+
+    @testset "Snell layout" begin
+        lay, field = snell_layout()
+        @test lay isa FVLayout
+        @test field isa Matrix{Float64}
+        @test size(lay.habitat) == (300, 300)
+        @test all(lay.habitat)
+        @test size(field) == (300, 300)
+        @test lay.inoculum == (80.0, 50.0)
+        @test lay.target == (220.0, 250.0)
+        @test lay.inoc_radius == 5.0
+        @test lay.name == "snell"
+
+        # Default incidence angle with boundary normal (y-axis): atan(140/200) = 34.99°
+        dx = lay.target[1] - lay.inoculum[1]
+        dy = lay.target[2] - lay.inoculum[2]
+        angle_deg = atand(abs(dx), abs(dy))
+        @test abs(angle_deg - 35.0) <= 1.0
+
+        # Accepted by FrontVeinParams
+        p = FrontVeinParams(fill = field)
+        @test p.fill === field
+        @test FrontVein.fill_at(p, 80, 150) == field[80, 150]
+
+        # Non-default W x H sizing
+        lay_sz, field_sz = snell_layout(W = 320, H = 280)
+        @test size(lay_sz.habitat) == (320, 280)
+        @test size(field_sz) == (320, 280)
+        @test FrontVeinParams(W = 320, H = 280, fill = field_sz) isa FrontVeinParams
+
+        # Hand-computed tabulated values at y = 140, 150, 160 (fill1 = 308, w = 4)
+        table = (
+            (2.0, :A, 155.0306990423, 231.0,          306.9693009577),
+            (2.0, :B, 306.9693009577, 231.0,          155.0306990423),
+            (1.5, :A, 206.0204660282, 256.6666666667, 307.3128673051),
+            (1.5, :B, 307.3128673051, 256.6666666667, 206.0204660282),
+        )
+        for (k_val, side_val, e140, e150, e160) in table
+            _, f = snell_layout(k = k_val, w = 4.0, side = side_val, fill1 = 308.0)
+            for (y, expected) in ((140, e140), (150, e150), (160, e160))
+                @test f[1, y]   ≈ expected atol = 1e-9
+                @test f[150, y] ≈ expected atol = 1e-9
+                @test f[300, y] ≈ expected atol = 1e-9
+            end
+        end
+
+        # side = :C is uniform 308.0 everywhere
+        _, field_c = snell_layout(side = :C)
+        @test all(==(308.0), field_c)
+
+        # w = 0 sharp step
+        _, field_step_a = snell_layout(w = 0, k = 2, side = :A)
+        @test all(==(154.0), @view field_step_a[:, 149])
+        @test all(==(308.0), @view field_step_a[:, 150])
+
+        _, field_step_b = snell_layout(w = 0, k = 2, side = :B)
+        @test all(==(308.0), @view field_step_b[:, 149])
+        @test all(==(154.0), @view field_step_b[:, 150])
+
+        # Invalid arguments throw ArgumentError
+        @test_throws ArgumentError snell_layout(k = 0.0)
+        @test_throws ArgumentError snell_layout(k = -2.0)
+        @test_throws ArgumentError snell_layout(k = NaN)
+        @test_throws ArgumentError snell_layout(k = Inf)
+        @test_throws ArgumentError snell_layout(w = -0.1)
+        @test_throws ArgumentError snell_layout(w = NaN)
+        @test_throws ArgumentError snell_layout(w = Inf)
+        @test_throws ArgumentError snell_layout(side = :D)
+        @test_throws ArgumentError snell_layout(fill1 = 0.0)
+        @test_throws ArgumentError snell_layout(fill1 = -1.0)
+        @test_throws ArgumentError snell_layout(x0 = 0)
+        @test_throws ArgumentError snell_layout(x0 = 301)
+        @test_throws ArgumentError snell_layout(x0 = 200, Δ = 140)
+        @test_throws ArgumentError snell_layout(x0 = 80, Δ = -100)
+        @test_throws ArgumentError snell_layout(H = 200)
+        @test_throws ArgumentError snell_layout(W = 0)
+        @test_throws ArgumentError snell_layout(H = 0)
+    end
 end

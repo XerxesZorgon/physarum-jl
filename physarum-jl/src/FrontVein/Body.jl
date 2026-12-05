@@ -412,7 +412,7 @@ function _fill_and_carry_surplus!(
     fb_heap_d::Vector{Float64},
     fb_heap_i::Vector{Int},
     stamp::Int,
-    fill_thresh::Float64,
+    p::FrontVeinParams,
 )
     W, H = size(hab)
     n_cells = W * H
@@ -421,6 +421,7 @@ function _fill_and_carry_surplus!(
         empty!(filled)
         @inbounds for (ei, ej) in bnd
             c = counter[ei, ej]
+            fill_thresh = 1.0 / fill_at(p, ei, ej)
             if c >= fill_thresh
                 body[ei, ej] = true
                 counter[ei, ej] = 0.0
@@ -518,7 +519,7 @@ function deliver_and_fill!(
     p.smooth > 0.0 && _smooth_boundary_counters!(counter, is_bnd, bnd, p.smooth, p.dt)
     _fill_and_carry_surplus!(
         body, counter, hab, is_bnd, bnd, dist, cell_steps,
-        fb_stamp, fb_heap_d, fb_heap_i, stamp, 1.0 / p.fill,
+        fb_stamp, fb_heap_d, fb_heap_i, stamp, p,
     )
     return (delivered, n_fallback)
 end

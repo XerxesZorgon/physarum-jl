@@ -16,6 +16,11 @@ const U_ARM_GAP           = 100
 const SNAKE_DEFAULT_WIDTH = 25
 const SNAKE_MARGIN        = 30
 
+const SNELL_Y_INOC        = 50.0
+const SNELL_Y_TARGET      = 250.0
+const SNELL_Y_BOUNDARY    = 150.0
+const SNELL_ALLOWED_SIDES = (:A, :B, :C)
+
 const STEP_AXIAL          = 1.0
 const STEP_DIAG           = sqrt(2.0)
 const OFFSETS_8           = (
@@ -169,6 +174,89 @@ function layout_snake(;
     target    = (x_1 - half_span, y_top_1 - half_span)
 
     return FVLayout(hab, inoc, INOC_RADIUS, target, "snake")
+end
+
+"""
+    snell_layout(; k = 2.0, w = 4.0, side = :A, x0 = 80, Δ = 140, fill1 = 308.0, W = 300, H = 300)
+        -> (layout::FVLayout, fill_field::Matrix{Float64})
+
+Open `W × H` arena with a horizontal speed boundary at `y = 150` for the Snell refraction
+test (ADR-013). Because `FVLayout` carries only geometry and habitat, this function returns
+a tuple `(layout, fill_field)` where `fill_field` is a `W × H` `Matrix{Float64}` to pass as
+`FrontVeinParams(fill = fill_field)`.
+
+Coordinate convention (matching all `FrontVein` grids): arrays have size `(W, H)` and are
+indexed `[x, y]` with `x ∈ 1:W` (first index, horizontal) and `y ∈ 1:H` (second index,
+vertical).
+
+Geometry and fill field:
+- Habitat: all cells habitable (`trues(W, H)`).
+- Inoculum at `(x0, 50.0)`, radius `INOC_RADIUS` (5 cells); target at `(x0 + Δ, 250.0)`.
+- Boundary at `y = 150`, with `f_lo = fill1 / k` and `f_hi = fill1`:
+  - `side = :A` (lower half slow): `fill(y) = f_lo + (f_hi - f_lo) * (1 + tanh((y - 150) / w)) / 2`
+  - `side = :B` (upper half slow): `fill(y) = f_hi + (f_lo - f_hi) * (1 + tanh((y - 150) / w)) / 2`
+  - `side = :C` (uniform control): `fill(y) = fill1` everywhere
+  - `w = 0`: sharp step with lower-half value for `y < 150` and upper-half value for `y ≥ 150`.
+
+Throws `ArgumentError` if `k <= 0`, `w < 0`, `fill1 <= 0`, `side ∉ (:A, :B, :C)`,
+non-finite parameters, non-positive `(W, H)`, or if inoculum or target lies outside the arena.
+"""
+function snell_layout(;
+    k::Real = 2.0,
+    w::Real = 4.0,
+    side::Symbol = :A,
+    x0::Real = 80,
+    Δ::Real = 140,
+    fill1::Real = 308.0,
+    W::Integer = DEFAULT_W,
+    H::Integer = DEFAULT_H,
+)::Tuple{FVLayout,Matrix{Float64}}
+    W_i, H_i = Int(W), Int(H)
+    (W_i > 0 && H_i > 0) || throw(ArgumentError("W and H must be positive; got ($W_i, $H_i)"))
+
+    k_f     = Float64(k)
+    w_f     = Float64(w)
+    fill1_f = Float64(fill1)
+    x0_f    = Float64(x0)
+    Δ_f     = Float64(Δ)
+
+    (isfinite(k_f) && k_f > 0.0) ||
+        throw(ArgumentError("k must be finite and positive; got $k"))
+    (isfinite(w_f) && w_f >= 0.0) ||
+        throw(ArgumentError("w must be finite and non-negative; got $w"))
+    (isfinite(fill1_f) && fill1_f > 0.0) ||
+        throw(ArgumentError("fill1 must be finite and positive; got $fill1"))
+    side in SNELL_ALLOWED_SIDES ||
+        throw(ArgumentError("side must be one of $SNELL_ALLOWED_SIDES; got :$side"))
+
+    inoc   = (x0_f, SNELL_Y_INOC)
+    target = (x0_f + Δ_f, SNELL_Y_TARGET)
+    (isfinite(inoc[1]) && 1.0 <= inoc[1] <= W_i && 1.0 <= inoc[2] <= H_i) ||
+        throw(ArgumentError("inoculum $inoc outside arena ($W_i, $H_i)"))
+    (isfinite(target[1]) && 1.0 <= target[1] <= W_i && 1.0 <= target[2] <= H_i) ||
+        throw(ArgumentError("target $target outside arena ($W_i, $H_i)"))
+
+    f_lo = fill1_f / k_f
+    f_hi = fill1_f
+    fill_field = Matrix{Float64}(undef, W_i, H_i)
+    if side == :C
+        fill!(fill_field, fill1_f)
+    else
+        y_lo, y_hi = (side == :A) ? (f_lo, f_hi) : (f_hi, f_lo)
+        @inbounds for j in 1:H_i
+            val = if w_f == 0.0
+                j < SNELL_Y_BOUNDARY ? y_lo : y_hi
+            else
+                y_lo + (y_hi - y_lo) * (1.0 + tanh((Float64(j) - SNELL_Y_BOUNDARY) / w_f)) / 2.0
+            end
+            for i in 1:W_i
+                fill_field[i, j] = val
+            end
+        end
+    end
+
+    layout = FVLayout(trues(W_i, H_i), inoc, INOC_RADIUS, target, "snell")
+    return (layout, fill_field)
 end
 
 # ── Shared grid-index & binary-heap helpers ──────────────────────────────────

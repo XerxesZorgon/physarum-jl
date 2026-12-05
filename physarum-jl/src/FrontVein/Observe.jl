@@ -799,3 +799,231 @@ function write_outputs(
 
     return dir
 end
+
+# ── Snell refraction observables (ADR-013, M16) ──────────────────────────────
+
+const SNELL_DEFAULT_WINDOW = 30.0
+const FERMAT_X_TOL         = 1e-12
+const FERMAT_MAX_ITER      = 100
+
+function _region_frontier_length(
+    body::AbstractMatrix{Bool},
+    habitat::AbstractMatrix{Bool},
+    region::AbstractMatrix{Bool},
+)::Int
+    W, H = size(body)
+    n = 0
+    @inbounds for j in 1:H, i in 1:W
+        (region[i, j] && body[i, j]) || continue
+        has_empty_nbr =
+            (i > 1 && habitat[i - 1, j] && !body[i - 1, j]) ||
+            (i < W && habitat[i + 1, j] && !body[i + 1, j]) ||
+            (j > 1 && habitat[i, j - 1] && !body[i, j - 1]) ||
+            (j < H && habitat[i, j + 1] && !body[i, j + 1])
+        has_empty_nbr && (n += 1)
+    end
+    return n
+end
+
+"""
+    region_front_speed(body1, body2, habitat, region, Δt) -> Float64
+
+Mean front-advance speed inside `region` between two occupancy masks `body1` and `body2`
+separated by `Δt > 0`, using grids indexed `[x, y]`:
+
+- Frontier length `F(body)` is the number of cells in `region` that belong to `body` and
+  have at least one 4-neighbour inside the grid that is in `habitat` but not in `body`.
+- Returns `count(region .& body2 .& .!body1) / (Δt * mean(F(body1), F(body2)))`, or `NaN`
+  if the mean frontier length is zero.
+"""
+function region_front_speed(
+    body1::AbstractMatrix{Bool},
+    body2::AbstractMatrix{Bool},
+    habitat::AbstractMatrix{Bool},
+    region::AbstractMatrix{Bool},
+    Δt::Real,
+)::Float64
+    sz = size(body1)
+    (size(body2) == sz && size(habitat) == sz && size(region) == sz) ||
+        throw(ArgumentError(
+            "body1, body2, habitat, and region must have matching sizes; got " *
+            "$(size(body1)), $(size(body2)), $(size(habitat)), $(size(region))",
+        ))
+    dt = Float64(Δt)
+    (isfinite(dt) && dt > 0.0) ||
+        throw(ArgumentError("Δt must be finite and positive; got $Δt"))
+
+    f1 = _region_frontier_length(body1, habitat, region)
+    f2 = _region_frontier_length(body2, habitat, region)
+    mean_f = 0.5 * (f1 + f2)
+    mean_f == 0.0 && return NaN
+
+    W, H = sz
+    n_added = 0
+    @inbounds for j in 1:H, i in 1:W
+        (region[i, j] && body2[i, j] && !body1[i, j]) && (n_added += 1)
+    end
+    return Float64(n_added) / (dt * mean_f)
+end
+
+function _ols_angle_from_normal(xs::Vector{Float64}, ys::Vector{Float64})::Float64
+    n = length(ys)
+    n < 2 && return NaN
+    mx = mean(xs)
+    my = mean(ys)
+    syy = 0.0
+    syx = 0.0
+    @inbounds for k in 1:n
+        dy = ys[k] - my
+        syy += dy * dy
+        syx += dy * (xs[k] - mx)
+    end
+    syy == 0.0 && return NaN
+    return atand(syx / syy)
+end
+
+"""
+    side_angles(path, yb; window = 30.0) -> (θ1::Float64, θ2::Float64)
+
+Fit `x = a + s * y` by ordinary least squares on each side of the horizontal boundary
+`y = yb` from an ordered vector of `(x, y)` points, and return `(θ1, θ2)` in degrees
+measured from the boundary normal (`+y`), positive toward `+x` (`θ = atand(s)`).
+
+Side 1 uses points with `yb - window <= y < yb`; side 2 uses points with
+`yb < y <= yb + window`. Returns `NaN` for any side with fewer than 2 points.
+"""
+function side_angles(
+    path::AbstractVector{<:NTuple{2,<:Real}},
+    yb::Real;
+    window::Real = SNELL_DEFAULT_WINDOW,
+)::Tuple{Float64,Float64}
+    yb_f = Float64(yb)
+    win_f = Float64(window)
+    isfinite(yb_f) || throw(ArgumentError("yb must be finite; got $yb"))
+    (isfinite(win_f) && win_f >= 0.0) ||
+        throw(ArgumentError("window must be finite and non-negative; got $window"))
+
+    x1 = Float64[]; y1 = Float64[]
+    x2 = Float64[]; y2 = Float64[]
+    lo = yb_f - win_f
+    hi = yb_f + win_f
+    for pt in path
+        px, py = Float64(pt[1]), Float64(pt[2])
+        if lo <= py < yb_f
+            push!(x1, px); push!(y1, py)
+        elseif yb_f < py <= hi
+            push!(x2, px); push!(y2, py)
+        end
+    end
+    return (_ols_angle_from_normal(x1, y1), _ols_angle_from_normal(x2, y2))
+end
+
+"""
+    crossing_x(path, yb) -> Float64
+
+Return the `x`-coordinate at which the first segment of `path` (an ordered vector of
+`(x, y)` points) crosses or touches the horizontal line `y = yb`, computed by linear
+interpolation. Returns `NaN` if no segment crosses or touches `y = yb`.
+"""
+function crossing_x(
+    path::AbstractVector{<:NTuple{2,<:Real}},
+    yb::Real,
+)::Float64
+    yb_f = Float64(yb)
+    isfinite(yb_f) || throw(ArgumentError("yb must be finite; got $yb"))
+    n = length(path)
+    n < 2 && return NaN
+
+    @inbounds for k in 1:(n - 1)
+        x1, y1 = Float64(path[k][1]), Float64(path[k][2])
+        x2, y2 = Float64(path[k + 1][1]), Float64(path[k + 1][2])
+        d1 = y1 - yb_f
+        d2 = y2 - yb_f
+        if d1 == 0.0
+            return x1
+        elseif d2 == 0.0
+            return x2
+        elseif (d1 < 0.0 && d2 > 0.0) || (d1 > 0.0 && d2 < 0.0)
+            t = -d1 / (d2 - d1)
+            return x1 + t * (x2 - x1)
+        end
+    end
+    return NaN
+end
+
+"""
+    fermat_crossing(A, B, yb, v1, v2) -> Float64
+
+Return the `x`-coordinate on the horizontal line `y = yb` that minimises the travel time
+`|A - P| / v1 + |P - B| / v2` for `P = (x, yb)`, with `A` on side 1 (`A[2] != yb`), `B` on
+side 2 (`B[2] != yb`), and positive speeds `v1, v2`. Solved by bisection on the monotone
+derivative condition between `A[1]` and `B[1]` to `< 1e-10` in `x`.
+"""
+function fermat_crossing(
+    A::NTuple{2,<:Real},
+    B::NTuple{2,<:Real},
+    yb::Real,
+    v1::Real,
+    v2::Real,
+)::Float64
+    ax, ay = Float64(A[1]), Float64(A[2])
+    bx, by = Float64(B[1]), Float64(B[2])
+    yb_f = Float64(yb)
+    v1_f = Float64(v1)
+    v2_f = Float64(v2)
+
+    (isfinite(ax) && isfinite(ay) && isfinite(bx) && isfinite(by) && isfinite(yb_f)) ||
+        throw(ArgumentError("A, B, and yb must be finite"))
+    (isfinite(v1_f) && v1_f > 0.0) ||
+        throw(ArgumentError("v1 must be finite and positive; got $v1"))
+    (isfinite(v2_f) && v2_f > 0.0) ||
+        throw(ArgumentError("v2 must be finite and positive; got $v2"))
+    (ay != yb_f && by != yb_f) ||
+        throw(ArgumentError("A and B must lie off the boundary y = $yb_f; got A=$A, B=$B"))
+
+    ax == bx && return ax
+
+    dy1 = abs(yb_f - ay)
+    dy2 = abs(by - yb_f)
+    lo, hi = ax < bx ? (ax, bx) : (bx, ax)
+
+    for _ in 1:FERMAT_MAX_ITER
+        mid = 0.5 * (lo + hi)
+        (hi - lo <= FERMAT_X_TOL || mid == lo || mid == hi) && return mid
+        d1 = mid - ax
+        d2 = bx - mid
+        df = d1 / (v1_f * hypot(d1, dy1)) - d2 / (v2_f * hypot(d2, dy2))
+        if df == 0.0
+            return mid
+        elseif df < 0.0
+            lo = mid
+        else
+            hi = mid
+        end
+    end
+    return 0.5 * (lo + hi)
+end
+
+"""
+    snell_residual(θ1, θ2, v1, v2) -> Float64
+
+Snell's law residual in degrees: `θ2 - asind((v2 / v1) * sind(θ1))`. Returns `NaN` if
+`abs((v2 / v1) * sind(θ1)) > 1` (beyond the critical angle) or if either angle is `NaN`.
+"""
+function snell_residual(
+    θ1::Real,
+    θ2::Real,
+    v1::Real,
+    v2::Real,
+)::Float64
+    v1_f = Float64(v1)
+    v2_f = Float64(v2)
+    (isfinite(v1_f) && v1_f > 0.0) ||
+        throw(ArgumentError("v1 must be finite and positive; got $v1"))
+    (isfinite(v2_f) && v2_f > 0.0) ||
+        throw(ArgumentError("v2 must be finite and positive; got $v2"))
+
+    s = (v2_f / v1_f) * sind(Float64(θ1))
+    (isnan(s) || abs(s) > 1.0) && return NaN
+    return Float64(θ2) - asind(s)
+end
