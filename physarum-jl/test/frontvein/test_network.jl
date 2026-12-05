@@ -124,7 +124,6 @@ end
         net = build_network(p, lu)
 
         hab = lu.habitat
-        W, H = size(hab)
         expected_V = round(Int, p.n_nodes * count(hab) / (p.W * p.H)) + 1
         @test length(net.xs) == expected_V
         @test all(>(0.0), net.L)

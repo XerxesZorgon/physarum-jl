@@ -29,7 +29,7 @@ end
     i = length(kd)
     @inbounds while i > 1
         p = i >> 1
-        if kd[i] < kd[p] || (kd[i] == kd[p] && ku[i] < ku[p])
+        if _tie_key_less(kd[i], ku[i], kd[p], ku[p])
             kd[i], kd[p] = kd[p], kd[i]
             ku[i], ku[p] = ku[p], ku[i]
             vi[i], vi[p] = vi[p], vi[i]
@@ -56,8 +56,8 @@ end
                 l = i << 1
                 l > n && break
                 r = l + 1
-                s = (r <= n && (kd[r] < kd[l] || (kd[r] == kd[l] && ku[r] < ku[l]))) ? r : l
-                if kd[s] < kd[i] || (kd[s] == kd[i] && ku[s] < ku[i])
+                s = (r <= n && _tie_key_less(kd[r], ku[r], kd[l], ku[l])) ? r : l
+                if _tie_key_less(kd[s], ku[s], kd[i], ku[i])
                     kd[i], kd[s] = kd[s], kd[i]
                     ku[i], ku[s] = ku[s], ku[i]
                     vi[i], vi[s] = vi[s], vi[i]
@@ -68,56 +68,6 @@ end
             end
         end
         return (rd, ru, ri)
-    end
-end
-
-@inline function _fb_heap_push!(
-    kd::Vector{Float64},
-    vi::Vector{Int},
-    d::Float64,
-    idx::Int,
-)
-    push!(kd, d)
-    push!(vi, idx)
-    i = length(kd)
-    @inbounds while i > 1
-        p = i >> 1
-        if kd[i] < kd[p] || (kd[i] == kd[p] && vi[i] < vi[p])
-            kd[i], kd[p] = kd[p], kd[i]
-            vi[i], vi[p] = vi[p], vi[i]
-            i = p
-        else
-            break
-        end
-    end
-end
-
-@inline function _fb_heap_pop!(
-    kd::Vector{Float64},
-    vi::Vector{Int},
-)::Tuple{Float64,Int}
-    @inbounds begin
-        rd, ri = kd[1], vi[1]
-        ld, li = pop!(kd), pop!(vi)
-        n = length(kd)
-        if n > 0
-            kd[1], vi[1] = ld, li
-            i = 1
-            while true
-                l = i << 1
-                l > n && break
-                r = l + 1
-                s = (r <= n && (kd[r] < kd[l] || (kd[r] == kd[l] && vi[r] < vi[l]))) ? r : l
-                if kd[s] < kd[i] || (kd[s] == kd[i] && vi[s] < vi[i])
-                    kd[i], kd[s] = kd[s], kd[i]
-                    vi[i], vi[s] = vi[s], vi[i]
-                    i = s
-                else
-                    break
-                end
-            end
-        end
-        return (rd, ri)
     end
 end
 
@@ -134,45 +84,40 @@ function _nearest_boundary_geodesic(
     heap_i::Vector{Int},
 )::Tuple{Int,Int}
     W, H = size(hab)
-    (1 <= si <= W && 1 <= sj <= H && hab[si, sj]) || return (0, 0)
+    (_in_bounds(si, sj, W, H) && hab[si, sj]) || return (0, 0)
     is_bnd[si, sj] && return (si, sj)
 
     empty!(heap_d)
     empty!(heap_i)
 
-    src_idx = si + (sj - 1) * W
+    src_idx = _cell_idx(si, sj, W)
     @inbounds begin
         fb_stamp[src_idx] = stamp
         fb_dist[src_idx]  = 0.0
         fb_steps[src_idx] = UInt64(0)
     end
-    _fb_heap_push!(heap_d, heap_i, 0.0, src_idx)
+    _heap_push!(_tie_key_less, heap_d, heap_i, 0.0, src_idx)
 
     @inbounds while !isempty(heap_d)
-        d, idx = _fb_heap_pop!(heap_d, heap_i)
+        d, idx = _heap_pop!(_tie_key_less, heap_d, heap_i)
         d > fb_dist[idx] && continue
 
-        x = mod1(idx, W)
-        y = div(idx - 1, W) + 1
+        x, y = _idx_to_xy(idx, W)
         is_bnd[x, y] && return (x, y)
 
         steps = fb_steps[idx]
         for (dx, dy, _) in OFFSETS_8
-            nx = x + dx
-            ny = y + dy
-            (1 <= nx <= W && 1 <= ny <= H && hab[nx, ny]) || continue
+            nx, ny = x + dx, y + dy
+            (_in_bounds(nx, ny, W, H) && hab[nx, ny] && _can_step_diag(hab, x, y, dx, dy)) || continue
             is_diag = (dx != 0 && dy != 0)
-            if is_diag
-                (hab[x + dx, y] && hab[x, y + dy]) || continue
-            end
             n_steps = steps + (is_diag ? STEP_INC_DIAG : STEP_INC_AXIAL)
             nd = _steps_to_dist(n_steps)
-            nidx = nx + (ny - 1) * W
+            nidx = _cell_idx(nx, ny, W)
             if fb_stamp[nidx] != stamp || nd < fb_dist[nidx]
                 fb_stamp[nidx] = stamp
                 fb_dist[nidx]  = nd
                 fb_steps[nidx] = n_steps
-                _fb_heap_push!(heap_d, heap_i, nd, nidx)
+                _heap_push!(_tie_key_less, heap_d, heap_i, nd, nidx)
             end
         end
     end
@@ -249,7 +194,7 @@ function frontier_nodes(
         has_active_edge[u] || continue
         for (v, _) in net.adj[u]
             iv, jv = net.cell_i[v], net.cell_j[v]
-            if !(1 <= iv <= W && 1 <= jv <= H && body[iv, jv])
+            if !(_in_bounds(iv, jv, W, H) && body[iv, jv])
                 push!(frontier, u)
                 break
             end
@@ -274,7 +219,7 @@ function _empty_boundary!(
         for dj in -1:1, di in -1:1
             (di == 0 && dj == 0) && continue
             ni, nj = i + di, j + dj
-            if 1 <= ni <= W && 1 <= nj <= H && body[ni, nj]
+            if _in_bounds(ni, nj, W, H) && body[ni, nj]
                 adj_body = true
                 break
             end
@@ -312,7 +257,7 @@ function _smooth_boundary_counters!(
             for dj in -1:1, di in -1:1
                 (di == 0 && dj == 0) && continue
                 ni, nj = i + di, j + dj
-                if 1 <= ni <= W && 1 <= nj <= H && is_bnd[ni, nj]
+                if _in_bounds(ni, nj, W, H) && is_bnd[ni, nj]
                     w = (di == 0 || dj == 0) ? SMOOTH_AXIAL_WEIGHT : SMOOTH_DIAG_WEIGHT
                     lap += w * (counter[ni, nj] - cc)
                 end
@@ -322,6 +267,200 @@ function _smooth_boundary_counters!(
         @inbounds for idx in 1:n_b
             i, j = bnd[idx]
             counter[i, j] = buf[idx]
+        end
+    end
+end
+
+function _assign_boundary_voronoi(
+    net::FVNetwork,
+    frontier::AbstractVector{<:Integer},
+    hab::BitMatrix,
+    is_bnd::BitMatrix,
+    bnd::Vector{Tuple{Int,Int}},
+)
+    W, H = size(hab)
+    n_f = length(frontier)
+    n_b = length(bnd)
+    n_cells = W * H
+
+    dist       = fill(Inf, n_cells)
+    owner_u    = fill(typemax(Int), n_cells)
+    owner_k    = zeros(Int, n_cells)
+    cell_steps = zeros(UInt64, n_cells)
+    heap_d     = Float64[]
+    heap_u     = Int[]
+    heap_idx   = Int[]
+
+    @inbounds for k in 1:n_f
+        u_id = Int(frontier[k])
+        ci, cj = net.cell_i[u_id], net.cell_j[u_id]
+        (_in_bounds(ci, cj, W, H) && hab[ci, cj]) || continue
+        idx = _cell_idx(ci, cj, W)
+        if dist[idx] > 0.0 || u_id < owner_u[idx]
+            dist[idx]       = 0.0
+            owner_u[idx]    = u_id
+            owner_k[idx]    = k
+            cell_steps[idx] = UInt64(0)
+            _geod_heap_push!(heap_d, heap_u, heap_idx, 0.0, u_id, idx)
+        end
+    end
+
+    remaining_bnd = n_b
+    @inbounds while !isempty(heap_d)
+        d, u_id, idx = _geod_heap_pop!(heap_d, heap_u, heap_idx)
+        (d > dist[idx] || u_id != owner_u[idx]) && continue
+
+        x, y = _idx_to_xy(idx, W)
+        if is_bnd[x, y]
+            remaining_bnd -= 1
+            remaining_bnd == 0 && break
+        end
+
+        k_cur = owner_k[idx]
+        steps = cell_steps[idx]
+        for (dx, dy, _) in OFFSETS_8
+            nx, ny = x + dx, y + dy
+            (_in_bounds(nx, ny, W, H) && hab[nx, ny] && _can_step_diag(hab, x, y, dx, dy)) || continue
+            is_diag = (dx != 0 && dy != 0)
+            n_steps = steps + (is_diag ? STEP_INC_DIAG : STEP_INC_AXIAL)
+            nd = _steps_to_dist(n_steps)
+            nidx = _cell_idx(nx, ny, W)
+            if _tie_key_less(nd, u_id, dist[nidx], owner_u[nidx])
+                dist[nidx]       = nd
+                owner_u[nidx]    = u_id
+                owner_k[nidx]    = k_cur
+                cell_steps[nidx] = n_steps
+                _geod_heap_push!(heap_d, heap_u, heap_idx, nd, u_id, nidx)
+            end
+        end
+    end
+
+    assign = Vector{Int}(undef, n_b)
+    counts = zeros(Int, n_f)
+    @inbounds for b in 1:n_b
+        ei, ej = bnd[b]
+        k = owner_k[_cell_idx(ei, ej, W)]
+        assign[b] = k
+        k > 0 && (counts[k] += 1)
+    end
+    return (assign, counts, dist, cell_steps)
+end
+
+function _deliver_flux_to_counters!(
+    counter::Matrix{Float64},
+    net::FVNetwork,
+    frontier::AbstractVector{<:Integer},
+    J::AbstractVector{<:Real},
+    assign::Vector{Int},
+    counts::Vector{Int},
+    hab::BitMatrix,
+    is_bnd::BitMatrix,
+    bnd::Vector{Tuple{Int,Int}},
+    dist::Vector{Float64},
+    cell_steps::Vector{UInt64},
+    dt::Float64,
+)
+    n_cells = length(hab)
+    delivered = 0.0
+    n_fallback = 0
+
+    @inbounds for b in eachindex(bnd)
+        k = assign[b]
+        k == 0 && continue
+        f_dt = Float64(J[k]) * dt
+        f_dt == 0.0 && continue
+        share = f_dt / counts[k]
+        ei, ej = bnd[b]
+        counter[ei, ej] += share
+        delivered += share
+    end
+
+    fb_stamp = Int[]
+    fb_heap_d = Float64[]
+    fb_heap_i = Int[]
+    stamp = 0
+
+    @inbounds for k in eachindex(frontier)
+        counts[k] > 0 && continue
+        f_dt = Float64(J[k]) * dt
+        f_dt == 0.0 && continue
+        isempty(fb_stamp) && (fb_stamp = zeros(Int, n_cells))
+        stamp += 1
+        u_id = Int(frontier[k])
+        bi, bj = _nearest_boundary_geodesic(
+            net.cell_i[u_id], net.cell_j[u_id], hab, is_bnd,
+            dist, cell_steps, fb_stamp, stamp, fb_heap_d, fb_heap_i,
+        )
+        if bi > 0
+            counter[bi, bj] += f_dt
+            delivered += f_dt
+            n_fallback += 1
+        end
+    end
+    return (delivered, n_fallback, fb_stamp, fb_heap_d, fb_heap_i, stamp)
+end
+
+function _fill_and_carry_surplus!(
+    body::BitMatrix,
+    counter::Matrix{Float64},
+    hab::BitMatrix,
+    is_bnd::BitMatrix,
+    bnd::Vector{Tuple{Int,Int}},
+    dist::Vector{Float64},
+    cell_steps::Vector{UInt64},
+    fb_stamp::Vector{Int},
+    fb_heap_d::Vector{Float64},
+    fb_heap_i::Vector{Int},
+    stamp::Int,
+    fill_thresh::Float64,
+)
+    W, H = size(hab)
+    n_cells = W * H
+    filled = Tuple{Int,Int,Float64}[]
+    while true
+        empty!(filled)
+        @inbounds for (ei, ej) in bnd
+            c = counter[ei, ej]
+            if c >= fill_thresh
+                body[ei, ej] = true
+                counter[ei, ej] = 0.0
+                push!(filled, (ei, ej, c - fill_thresh))
+            end
+        end
+        isempty(filled) && break
+
+        _empty_boundary!(is_bnd, bnd, body, hab)
+
+        @inbounds for (fi, fj, surplus) in filled
+            surplus <= 0.0 && continue
+            n_nbr = 0
+            for dj in -1:1, di in -1:1
+                (di == 0 && dj == 0) && continue
+                ni, nj = fi + di, fj + dj
+                (_in_bounds(ni, nj, W, H) && is_bnd[ni, nj]) && (n_nbr += 1)
+            end
+            if n_nbr > 0
+                share = surplus / n_nbr
+                for dj in -1:1, di in -1:1
+                    (di == 0 && dj == 0) && continue
+                    ni, nj = fi + di, fj + dj
+                    (_in_bounds(ni, nj, W, H) && is_bnd[ni, nj]) && (counter[ni, nj] += share)
+                end
+            elseif !isempty(bnd)
+                isempty(fb_stamp) && (fb_stamp = zeros(Int, n_cells))
+                stamp += 1
+                bi, bj = _nearest_boundary_geodesic(
+                    fi, fj, hab, is_bnd,
+                    dist, cell_steps, fb_stamp, stamp, fb_heap_d, fb_heap_i,
+                )
+                if bi > 0
+                    counter[bi, bj] += surplus
+                else
+                    counter[fi, fj] += surplus
+                end
+            else
+                counter[fi, fj] += surplus
+            end
         end
     end
 end
@@ -362,193 +501,24 @@ function deliver_and_fill!(
 )::Tuple{Float64,Int}
     hab = layout.habitat
     W, H = size(hab)
-    size(body) == (W, H)       || throw(ArgumentError("body size $(size(body)) does not match habitat ($W, $H)"))
-    size(counter) == (W, H)    || throw(ArgumentError("counter size $(size(counter)) does not match habitat ($W, $H)"))
+    size(body) == (W, H)          || throw(ArgumentError("body size $(size(body)) does not match habitat ($W, $H)"))
+    size(counter) == (W, H)       || throw(ArgumentError("counter size $(size(counter)) does not match habitat ($W, $H)"))
     length(frontier) == length(J) ||
         throw(ArgumentError("length(frontier)=$(length(frontier)) must match length(J)=$(length(J))"))
 
     is_bnd = falses(W, H)
     bnd = Tuple{Int,Int}[]
     _empty_boundary!(is_bnd, bnd, body, hab)
+    (isempty(frontier) || isempty(bnd)) && return (0.0, 0)
 
-    n_f = length(frontier)
-    n_b = length(bnd)
-    (n_f == 0 || n_b == 0) && return (0.0, 0)
-
-    # Multi-source geodesic Dijkstra over habitat cells from frontier nodes' cells
-    n_cells = W * H
-    dist       = fill(Inf, n_cells)
-    owner_u    = fill(typemax(Int), n_cells)
-    owner_k    = zeros(Int, n_cells)
-    cell_steps = zeros(UInt64, n_cells)
-    heap_d     = Float64[]
-    heap_u     = Int[]
-    heap_idx   = Int[]
-
-    @inbounds for k in 1:n_f
-        u_id = Int(frontier[k])
-        ci = net.cell_i[u_id]
-        cj = net.cell_j[u_id]
-        (1 <= ci <= W && 1 <= cj <= H && hab[ci, cj]) || continue
-        idx = ci + (cj - 1) * W
-        if dist[idx] > 0.0 || u_id < owner_u[idx]
-            dist[idx]       = 0.0
-            owner_u[idx]    = u_id
-            owner_k[idx]    = k
-            cell_steps[idx] = UInt64(0)
-            _geod_heap_push!(heap_d, heap_u, heap_idx, 0.0, u_id, idx)
-        end
-    end
-
-    remaining_bnd = n_b
-    @inbounds while !isempty(heap_d)
-        d, u_id, idx = _geod_heap_pop!(heap_d, heap_u, heap_idx)
-        (d > dist[idx] || u_id != owner_u[idx]) && continue
-
-        x = mod1(idx, W)
-        y = div(idx - 1, W) + 1
-        if is_bnd[x, y]
-            remaining_bnd -= 1
-            remaining_bnd == 0 && break
-        end
-
-        k_cur = owner_k[idx]
-        steps = cell_steps[idx]
-        for (dx, dy, _) in OFFSETS_8
-            nx = x + dx
-            ny = y + dy
-            (1 <= nx <= W && 1 <= ny <= H && hab[nx, ny]) || continue
-            is_diag = (dx != 0 && dy != 0)
-            if is_diag
-                (hab[x + dx, y] && hab[x, y + dy]) || continue
-            end
-            n_steps = steps + (is_diag ? STEP_INC_DIAG : STEP_INC_AXIAL)
-            nd = _steps_to_dist(n_steps)
-            nidx = nx + (ny - 1) * W
-            old_d = dist[nidx]
-            if nd < old_d || (nd == old_d && u_id < owner_u[nidx])
-                dist[nidx]       = nd
-                owner_u[nidx]    = u_id
-                owner_k[nidx]    = k_cur
-                cell_steps[nidx] = n_steps
-                _geod_heap_push!(heap_d, heap_u, heap_idx, nd, u_id, nidx)
-            end
-        end
-    end
-
-    assign = Vector{Int}(undef, n_b)
-    counts = zeros(Int, n_f)
-    @inbounds for b in 1:n_b
-        ei, ej = bnd[b]
-        k = owner_k[ei + (ej - 1) * W]
-        assign[b] = k
-        if k > 0
-            counts[k] += 1
-        end
-    end
-
-    dt = p.dt
-    delivered = 0.0
-    n_fallback = 0
-
-    @inbounds for b in 1:n_b
-        k = assign[b]
-        k == 0 && continue
-        f_dt = Float64(J[k]) * dt
-        f_dt == 0.0 && continue
-        share = f_dt / counts[k]
-        ei, ej = bnd[b]
-        counter[ei, ej] += share
-        delivered += share
-    end
-
-    # Reuse dist & cell_steps arrays with a lazy stamp vector for geodesic fallbacks / holes
-    fb_stamp = Int[]
-    fb_heap_d = Float64[]
-    fb_heap_i = Int[]
-    stamp = 0
-
-    @inbounds for k in 1:n_f
-        counts[k] > 0 && continue
-        f_dt = Float64(J[k]) * dt
-        f_dt == 0.0 && continue
-        if isempty(fb_stamp)
-            fb_stamp = zeros(Int, n_cells)
-        end
-        stamp += 1
-        u_id = Int(frontier[k])
-        bi, bj = _nearest_boundary_geodesic(
-            net.cell_i[u_id], net.cell_j[u_id], hab, is_bnd,
-            dist, cell_steps, fb_stamp, stamp, fb_heap_d, fb_heap_i,
-        )
-        if bi > 0
-            counter[bi, bj] += f_dt
-            delivered += f_dt
-            n_fallback += 1
-        end
-    end
-
-    if p.smooth > 0.0
-        _smooth_boundary_counters!(counter, is_bnd, bnd, p.smooth, dt)
-    end
-
-    fill_thresh = 1.0 / p.fill
-    filled = Tuple{Int,Int,Float64}[]
-    while true
-        empty!(filled)
-        @inbounds for (ei, ej) in bnd
-            c = counter[ei, ej]
-            if c >= fill_thresh
-                body[ei, ej] = true
-                surplus = c - fill_thresh
-                counter[ei, ej] = 0.0
-                push!(filled, (ei, ej, surplus))
-            end
-        end
-        isempty(filled) && break
-
-        _empty_boundary!(is_bnd, bnd, body, hab)
-
-        @inbounds for (fi, fj, surplus) in filled
-            surplus <= 0.0 && continue
-            n_nbr = 0
-            for dj in -1:1, di in -1:1
-                (di == 0 && dj == 0) && continue
-                ni, nj = fi + di, fj + dj
-                if 1 <= ni <= W && 1 <= nj <= H && is_bnd[ni, nj]
-                    n_nbr += 1
-                end
-            end
-            if n_nbr > 0
-                share = surplus / n_nbr
-                for dj in -1:1, di in -1:1
-                    (di == 0 && dj == 0) && continue
-                    ni, nj = fi + di, fj + dj
-                    if 1 <= ni <= W && 1 <= nj <= H && is_bnd[ni, nj]
-                        counter[ni, nj] += share
-                    end
-                end
-            elseif !isempty(bnd)
-                if isempty(fb_stamp)
-                    fb_stamp = zeros(Int, n_cells)
-                end
-                stamp += 1
-                bi, bj = _nearest_boundary_geodesic(
-                    fi, fj, hab, is_bnd,
-                    dist, cell_steps, fb_stamp, stamp, fb_heap_d, fb_heap_i,
-                )
-                if bi > 0
-                    counter[bi, bj] += surplus
-                else
-                    # No reachable empty boundary cell in this component: retain for mass conservation
-                    counter[fi, fj] += surplus
-                end
-            else
-                # Entire habitat is filled: retain unfillable residual in counter for mass conservation
-                counter[fi, fj] += surplus
-            end
-        end
-    end
-
+    assign, counts, dist, cell_steps = _assign_boundary_voronoi(net, frontier, hab, is_bnd, bnd)
+    delivered, n_fallback, fb_stamp, fb_heap_d, fb_heap_i, stamp = _deliver_flux_to_counters!(
+        counter, net, frontier, J, assign, counts, hab, is_bnd, bnd, dist, cell_steps, p.dt,
+    )
+    p.smooth > 0.0 && _smooth_boundary_counters!(counter, is_bnd, bnd, p.smooth, p.dt)
+    _fill_and_carry_surplus!(
+        body, counter, hab, is_bnd, bnd, dist, cell_steps,
+        fb_stamp, fb_heap_d, fb_heap_i, stamp, 1.0 / p.fill,
+    )
     return (delivered, n_fallback)
 end

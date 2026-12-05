@@ -20,15 +20,14 @@ include(joinpath(PROJECT_ROOT, "src", "FrontVein", "FrontVein.jl"))
 using .FrontVein
 using CairoMakie, Printf
 
+include(joinpath(@__DIR__, "frontvein_common.jl"))
+
 const DEFAULT_SEED           = 1
 const DEFAULT_FRAME_EVERY    = 1.0
 const DEFAULT_OUT_DIR        = joinpath("figures", "frontvein_demo")
 
 const DRAW_MIN_REL_D         = 1e-3
-const THICK_REL              = 0.1
 const FALLBACK_DREF          = 1.0
-const TIME_EPS               = 1e-9
-const SETTLE_DURATION        = 20.0
 const T120_MAX               = 120.0
 const T120_TIMES             = (0.0, 24.0, 48.0, 72.0, 96.0, 120.0)
 
@@ -63,24 +62,6 @@ const FRONTIER_COLOR         = RGBf(0.35, 0.95, 0.45)
 const MAIN_VEIN_COLOR        = RGBf(0.05, 0.92, 0.98)
 const INOC_COLOR             = RGBf(1.00, 1.00, 1.00)
 const TARGET_COLOR           = RGBf(1.00, 0.84, 0.10)
-
-# Exact U-corridor Euclidean geodesic from Task 077a layout constants (204.0481)
-const U_W                    = FrontVein.U_DEFAULT_WIDTH
-const U_GAP                  = FrontVein.U_ARM_GAP
-const U_OUTER_H              = FrontVein.U_OUTER_HEIGHT
-const U_OUTER_W              = 2 * U_W + U_GAP
-const U_X_LEFT_0             = div(FrontVein.DEFAULT_W - U_OUTER_W, 2) + 1
-const U_X_LEFT_1             = U_X_LEFT_0 + U_W - 1
-const U_X_RIGHT_0            = U_X_LEFT_1 + U_GAP + 1
-const U_Y_BOT_0              = div(FrontVein.DEFAULT_H - U_OUTER_H, 2) + 1
-const U_Y_BOT_1              = U_Y_BOT_0 + U_W - 1
-const U_Y_TOP_1              = U_Y_BOT_0 + U_OUTER_H - 1
-const U_LEFT_X_HI            = U_X_LEFT_1 + 0.5
-const U_RIGHT_X_LO           = U_X_RIGHT_0 - 0.5
-const U_BEND_Y_HI            = U_Y_BOT_1 + 0.5
-const U_LEFT_CX              = U_X_LEFT_0 + (U_W - 1) / 2.0
-const U_TOP_CY               = U_Y_TOP_1 - (U_W - 1) / 2.0
-const U_EUCL_GEODESIC        = 2.0 * hypot(U_LEFT_X_HI - U_LEFT_CX, U_TOP_CY - U_BEND_Y_HI) + (U_RIGHT_X_LO - U_LEFT_X_HI)
 
 struct DemoFrame
     t::Float64
@@ -170,37 +151,6 @@ function build_habitat_outline(hab::BitMatrix)::Vector{Point2f}
     return segs
 end
 
-function nearest_active_reachable_node(m::FVModel, target::Tuple{Float64,Float64})::Int
-    net = m.net
-    n_nodes = length(net.xs)
-    visited = falses(n_nodes)
-    inoc = net.inoc_node
-    visited[inoc] = true
-    q = Int[inoc]
-    head = 1
-    @inbounds while head <= length(q)
-        u = q[head]
-        head += 1
-        for (v, e) in net.adj[u]
-            if m.active[e] && m.D[e] > 0.0 && !visited[v]
-                visited[v] = true
-                push!(q, v)
-            end
-        end
-    end
-    tx, ty = target
-    best_u = inoc
-    best_d2 = (net.xs[inoc] - tx)^2 + (net.ys[inoc] - ty)^2
-    @inbounds for u in q
-        d2 = (net.xs[u] - tx)^2 + (net.ys[u] - ty)^2
-        if d2 < best_d2
-            best_d2 = d2
-            best_u = u
-        end
-    end
-    return best_u
-end
-
 function select_main_vein_path(
     m::FVModel;
     fixed_target_node::Union{Nothing,Int} = nothing,
@@ -210,16 +160,13 @@ function select_main_vein_path(
 
     if fixed_target_node !== nothing
         fixed_target_node == inoc && return Int[]
-        lr = least_resistance_path(net, m.D, m.active, inoc, fixed_target_node)
-        return lr.nodes
+        return least_resistance_path(net, m.D, m.active, inoc, fixed_target_node).nodes
     elseif m.layout.target !== nothing
         to_node = nearest_active_reachable_node(m, m.layout.target)
         to_node == inoc && return Int[]
-        lr = least_resistance_path(net, m.D, m.active, inoc, to_node)
-        return lr.nodes
+        return least_resistance_path(net, m.D, m.active, inoc, to_node).nodes
     else
-        tr = trunk_reach(net, m.D, m.active, m.body, inoc; rel = THICK_REL)
-        return tr.path
+        return trunk_reach(net, m.D, m.active, m.body, inoc; rel = THICK_REL).path
     end
 end
 
@@ -236,41 +183,24 @@ function capture_frame(
     is_settle::Bool = false,
     fixed_target_node::Union{Nothing,Int} = nothing,
 )::DemoFrame
-    d_max = 0.0
-    @inbounds for e in eachindex(m.active)
-        if m.active[e] && m.D[e] > d_max
-            d_max = m.D[e]
-        end
-    end
+    d_max = max_active_D(m.D, m.active)
     is_thick = thick_mask(m.D, m.active; rel = THICK_REL)
     d_cut = DRAW_MIN_REL_D * d_max
-    thin_edges  = Int[]
-    thin_D      = Float32[]
-    thick_edges = Int[]
-    thick_D     = Float32[]
+    thin_edges, thin_D   = Int[], Float32[]
+    thick_edges, thick_D = Int[], Float32[]
     if d_max > 0.0
         @inbounds for e in eachindex(m.active)
-            if m.active[e]
-                if is_thick[e]
-                    push!(thick_edges, e)
-                    push!(thick_D, Float32(m.D[e]))
-                elseif m.D[e] > d_cut
-                    push!(thin_edges, e)
-                    push!(thin_D, Float32(m.D[e]))
-                end
+            m.active[e] || continue
+            if is_thick[e]
+                push!(thick_edges, e); push!(thick_D, Float32(m.D[e]))
+            elseif m.D[e] > d_cut
+                push!(thin_edges, e); push!(thin_D, Float32(m.D[e]))
             end
         end
     end
     return DemoFrame(
-        m.t,
-        m.step,
-        count(m.body),
-        copy(m.body),
-        thin_edges,
-        thin_D,
-        thick_edges,
-        thick_D,
-        d_max,
+        m.t, m.step, count(m.body), copy(m.body),
+        thin_edges, thin_D, thick_edges, thick_D, d_max,
         copy(m.frontier),
         select_main_vein_path(m; fixed_target_node = fixed_target_node),
         is_settle,
@@ -486,7 +416,7 @@ function select_fixed_time_keyframes(
     selected = Tuple{String,DemoFrame}[]
     for T in target_times
         fr = argmin(f -> abs(f.t - T), frames)
-        if T > t_max_avail + TIME_EPS
+        if T > t_max_avail + TIME_MATCH_EPS
             title = @sprintf("t = %.0f (wall at %.1f, area %d)", T, fr.t, fr.area)
         else
             title = @sprintf("t = %.1f (area %d)", fr.t, fr.area)
@@ -502,7 +432,6 @@ function run_demo_case(
     case_name::String,
     p::FrontVeinParams,
     layout::FVLayout,
-    angle_range::Symbol,
     frame_every::Float64,
     out_root::String;
     extra_times::Tuple = (),
@@ -512,34 +441,31 @@ function run_demo_case(
     out_dir = joinpath(out_root, case_name)
     mkpath(out_dir)
 
-    rec = FrontVein.Recorder(frame_every = frame_every, angle_range = angle_range)
     frames = DemoFrame[]
     extra_set = Set(Float64[Float64(x) for x in extra_times])
     extra_done = Set{Float64}()
 
     # Capture initial t = 0.0 frame before stepping
-    m0 = init_model(p, layout)
-    push!(frames, capture_frame(m0))
+    push!(frames, capture_frame(init_model(p, layout)))
     last_cap_t = Ref(0.0)
     0.0 in extra_set && push!(extra_done, 0.0)
 
     observer = function (m::FVModel)
-        rec(m)
         need_extra = false
         for T in extra_set
-            if !(T in extra_done) && m.t >= T - TIME_EPS
+            if !(T in extra_done) && m.t >= T - TIME_MATCH_EPS
                 push!(extra_done, T)
                 need_extra = true
             end
         end
-        if need_extra || (m.t - last_cap_t[] >= frame_every - TIME_EPS)
+        if need_extra || (m.t - last_cap_t[] >= frame_every - TIME_MATCH_EPS)
             push!(frames, capture_frame(m))
             last_cap_t[] = m.t
         end
     end
 
     m, reason = run_frontvein(p, layout; observer = observer)
-    if isempty(frames) || abs(frames[end].t - m.t) > TIME_EPS
+    if isempty(frames) || abs(frames[end].t - m.t) > TIME_MATCH_EPS
         push!(frames, capture_frame(m))
         last_cap_t[] = m.t
     end
@@ -556,29 +482,13 @@ function run_demo_case(
         arr_ratio = (lr_arr.length + rem) / U_EUCL_GEODESIC
         arr_thick = count(thick_mask(m.D, m.active; rel = THICK_REL))
 
-        # Body held fixed; 20 tu (200 steps at dt 0.1) with target_node as only sink
-        settle_steps = round(Int, SETTLE_DURATION / p.dt)
-        settle_frontier = Int[target_node]
-        settle_ok = true
-        for _ in 1:settle_steps
-            _, st_s = solve_flow!(
-                m.q, m.p_node, m.net, m.D, m.active,
-                settle_frontier, :flux, p.Q0,
-            )
-            if st_s != :ok
-                settle_ok = false
-                break
+        settle_ok, _ = run_settle_phase!(m, target_node; on_step = (ms, _) -> begin
+            if ms.t - last_cap_t[] >= frame_every - TIME_MATCH_EPS
+                push!(frames, capture_frame(ms; is_settle = true, fixed_target_node = target_node))
+                last_cap_t[] = ms.t
             end
-            adapt!(m.D, m.q, m.active, p)
-            m.step += 1
-            m.t = m.step * p.dt
-            m.frontier = settle_frontier
-            if m.t - last_cap_t[] >= frame_every - TIME_EPS
-                push!(frames, capture_frame(m; is_settle = true, fixed_target_node = target_node))
-                last_cap_t[] = m.t
-            end
-        end
-        if abs(frames[end].t - m.t) > TIME_EPS
+        end)
+        if abs(frames[end].t - m.t) > TIME_MATCH_EPS
             push!(frames, capture_frame(m; is_settle = true, fixed_target_node = target_node))
         end
         settle_end_t = m.t
@@ -587,16 +497,9 @@ function run_demo_case(
         set_ratio = (lr_set.length + rem) / U_EUCL_GEODESIC
         set_thick = count(thick_mask(m.D, m.active; rel = THICK_REL))
         u_metrics = (
-            arrival_t    = arrival_t,
-            settle_end_t = settle_end_t,
-            settle_ok    = settle_ok,
-            rem          = rem,
-            arr_lr_len   = lr_arr.length,
-            arr_ratio    = arr_ratio,
-            arr_thick    = arr_thick,
-            set_lr_len   = lr_set.length,
-            set_ratio    = set_ratio,
-            set_thick    = set_thick,
+            arrival_t = arrival_t, settle_end_t = settle_end_t, settle_ok = settle_ok,
+            rem = rem, arr_lr_len = lr_arr.length, arr_ratio = arr_ratio, arr_thick = arr_thick,
+            set_lr_len = lr_set.length, set_ratio = set_ratio, set_thick = set_thick,
         )
     end
 
@@ -615,12 +518,13 @@ function run_demo_case(
         @sprintf("%s — keyframes (stop: %s, final t = %.1f)",
                  case_name, String(reason), frames[end].t)
     end
-    selected = select_fractional_keyframes(frames)
-    write_keyframes_png(case_name, supertitle, layout, m.net, outline, selected, d_ref, png_path)
+    write_keyframes_png(
+        case_name, supertitle, layout, m.net, outline,
+        select_fractional_keyframes(frames), d_ref, png_path,
+    )
 
     elapsed = time() - t0
-    mp4_bytes = filesize(mp4_path)
-    png_bytes = filesize(png_path)
+    mp4_bytes, png_bytes = filesize(mp4_path), filesize(png_path)
     @printf("  %-15s | stop=%-4s | final_t=%5.1f | frames=%3d | d_ref^(1/4)=%.3f | wall=%5.1fs | mp4=%s (%d B, %.1f KB) | png=%s (%d B, %.1f KB)\n",
             case_name, String(reason), frames[end].t, length(frames), d_ref^0.25, elapsed,
             mp4_path, mp4_bytes, mp4_bytes / 1024, png_path, png_bytes, png_bytes / 1024)
@@ -633,38 +537,24 @@ function run_demo_case(
     flush(stdout)
 
     return (
-        case_name    = case_name,
-        reason       = reason,
-        final_t      = frames[end].t,
-        arrival_t    = arrival_t,
-        settle_end_t = settle_end_t,
-        n_frames     = length(frames),
-        elapsed      = elapsed,
-        layout       = layout,
-        net          = m.net,
-        outline      = outline,
-        frames       = frames,
-        mp4_path     = mp4_path,
-        png_path     = png_path,
-        u_metrics    = u_metrics,
+        case_name = case_name, reason = reason, final_t = frames[end].t,
+        arrival_t = arrival_t, settle_end_t = settle_end_t, n_frames = length(frames),
+        elapsed = elapsed, layout = layout, net = m.net, outline = outline,
+        frames = frames, mp4_path = mp4_path, png_path = png_path, u_metrics = u_metrics,
     )
 end
 
-function write_t120_comparison(
-    res_flux,
-    res_unif,
-    out_root::String,
-)
-    flux_le = [fr for fr in res_flux.frames if fr.t <= T120_MAX + TIME_EPS]
-    unif_le = [fr for fr in res_unif.frames if fr.t <= T120_MAX + TIME_EPS]
+function write_t120_comparison(res_flux, res_unif, out_root::String)
+    flux_le = [fr for fr in res_flux.frames if fr.t <= T120_MAX + TIME_MATCH_EPS]
+    unif_le = [fr for fr in res_unif.frames if fr.t <= T120_MAX + TIME_MATCH_EPS]
 
     d_ref_flux = isempty(flux_le) ? FALLBACK_DREF : maximum(fr -> fr.D_max, flux_le)
     d_ref_unif = isempty(unif_le) ? FALLBACK_DREF : maximum(fr -> fr.D_max, unif_le)
     d_ref_shared = max(d_ref_flux, d_ref_unif)
     d_ref_shared = d_ref_shared > 0.0 ? d_ref_shared : FALLBACK_DREF
 
-    flux_reached = res_flux.final_t >= T120_MAX - TIME_EPS
-    unif_reached = res_unif.final_t >= T120_MAX - TIME_EPS
+    flux_reached = res_flux.final_t >= T120_MAX - TIME_MATCH_EPS
+    unif_reached = res_unif.final_t >= T120_MAX - TIME_MATCH_EPS
 
     flux_status = flux_reached ?
         @sprintf("reached t = %.0f before wall (wall at %.1f)", T120_MAX, res_flux.final_t) :
@@ -690,8 +580,7 @@ function write_t120_comparison(
         select_fixed_time_keyframes(unif_le, T120_TIMES), d_ref_shared, unif_path,
     )
 
-    fb = filesize(flux_path)
-    ub = filesize(unif_path)
+    fb, ub = filesize(flux_path), filesize(unif_path)
     @printf("  t<=120 shared   | d_ref=%.3f (d_ref^(1/4)=%.3f) | centre_flux_reached_t120=%s (wall=%.1f)\n",
             d_ref_shared, d_ref_shared^0.25, string(flux_reached), res_flux.final_t)
     @printf("    %s (%d B, %.1f KB)\n", flux_path, fb, fb / 1024)
@@ -709,24 +598,24 @@ function main()
     res_cf = run_demo_case(
         "centre_flux",
         FrontVeinParams(seed = cfg.seed, mode = :flux, stop = :wall),
-        layout_centre(), :full, cfg.frame_every, cfg.out_root;
+        layout_centre(), cfg.frame_every, cfg.out_root;
         extra_times = T120_TIMES,
     )
     res_cu = run_demo_case(
         "centre_uniform",
         FrontVeinParams(seed = cfg.seed, mode = :uniform, stop = :wall),
-        layout_centre(), :full, cfg.frame_every, cfg.out_root;
+        layout_centre(), cfg.frame_every, cfg.out_root;
         extra_times = T120_TIMES,
     )
-    res_co = run_demo_case(
+    run_demo_case(
         "corner_flux",
         FrontVeinParams(seed = cfg.seed, mode = :flux, stop = :far),
-        layout_corner(), :quadrant, cfg.frame_every, cfg.out_root,
+        layout_corner(), cfg.frame_every, cfg.out_root,
     )
-    res_uc = run_demo_case(
+    run_demo_case(
         "ucorridor_flux",
         FrontVeinParams(seed = cfg.seed, mode = :flux, stop = :far),
-        layout_ucorridor(), :full, cfg.frame_every, cfg.out_root;
+        layout_ucorridor(), cfg.frame_every, cfg.out_root;
         run_settle = true,
     )
 

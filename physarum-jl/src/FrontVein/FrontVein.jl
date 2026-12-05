@@ -63,6 +63,7 @@ export FrontVeinParams,
        FVModel, init_model, fv_step!, run_frontvein,
        count_components_8, count_holes_4,
        front_radius_profile, flux_concentration, vein_graph_metrics, main_vein_path,
+       least_resistance_path, thick_mask, trunk_reach,
        Recorder, write_outputs
 
 end # module FrontVein

@@ -171,15 +171,32 @@ function layout_snake(;
     return FVLayout(hab, inoc, INOC_RADIUS, target, "snake")
 end
 
-# ── Binary min-heap helpers for 8-connected Dijkstra ─────────────────────────
+# ── Shared grid-index & binary-heap helpers ──────────────────────────────────
 
-@inline function _heap_push!(keys::Vector{Float64}, vals::Vector{Int}, k::Float64, v::Int)
+@inline _cell_idx(x::Int, y::Int, W::Int)::Int = x + (y - 1) * W
+@inline _idx_to_xy(idx::Int, W::Int)::Tuple{Int,Int} = (mod1(idx, W), div(idx - 1, W) + 1)
+@inline _in_bounds(x::Int, y::Int, W::Int, H::Int)::Bool = (1 <= x <= W && 1 <= y <= H)
+@inline _can_step_diag(hab::AbstractMatrix{Bool}, x::Int, y::Int, dx::Int, dy::Int)::Bool =
+    (dx == 0 || dy == 0 || (hab[x + dx, y] && hab[x, y + dy]))
+
+@inline _min_key_less(k1::Float64, ::Int, k2::Float64, ::Int)::Bool = k1 < k2
+@inline _max_key_less(k1::Float64, ::Int, k2::Float64, ::Int)::Bool = k1 > k2
+@inline _tie_key_less(k1::Float64, v1::Int, k2::Float64, v2::Int)::Bool =
+    k1 < k2 || (k1 == k2 && v1 < v2)
+
+@inline function _heap_push!(
+    less_fn::F,
+    keys::Vector{Float64},
+    vals::Vector{Int},
+    k::Float64,
+    v::Int,
+) where {F}
     push!(keys, k)
     push!(vals, v)
     i = length(keys)
     @inbounds while i > 1
         p = i >> 1
-        if keys[i] < keys[p]
+        if less_fn(keys[i], vals[i], keys[p], vals[p])
             keys[i], keys[p] = keys[p], keys[i]
             vals[i], vals[p] = vals[p], vals[i]
             i = p
@@ -189,7 +206,11 @@ end
     end
 end
 
-@inline function _heap_pop!(keys::Vector{Float64}, vals::Vector{Int})::Tuple{Float64,Int}
+@inline function _heap_pop!(
+    less_fn::F,
+    keys::Vector{Float64},
+    vals::Vector{Int},
+)::Tuple{Float64,Int} where {F}
     @inbounds begin
         rk, rv = keys[1], vals[1]
         lk, lv = pop!(keys), pop!(vals)
@@ -201,8 +222,8 @@ end
                 l = i << 1
                 l > n && break
                 r = l + 1
-                s = (r <= n && keys[r] < keys[l]) ? r : l
-                if keys[s] < keys[i]
+                s = (r <= n && less_fn(keys[r], vals[r], keys[l], vals[l])) ? r : l
+                if less_fn(keys[s], vals[s], keys[i], vals[i])
                     keys[i], keys[s] = keys[s], keys[i]
                     vals[i], vals[s] = vals[s], vals[i]
                     i = s
@@ -214,6 +235,11 @@ end
         return (rk, rv)
     end
 end
+
+@inline _heap_push!(keys::Vector{Float64}, vals::Vector{Int}, k::Float64, v::Int) =
+    _heap_push!(_min_key_less, keys, vals, k, v)
+@inline _heap_pop!(keys::Vector{Float64}, vals::Vector{Int})::Tuple{Float64,Int} =
+    _heap_pop!(_min_key_less, keys, vals)
 
 """
     shortest_path_length(layout::FVLayout) -> Float64
@@ -233,39 +259,32 @@ function shortest_path_length(layout::FVLayout)::Float64
     sx, sy = round(Int, layout.inoculum[1]), round(Int, layout.inoculum[2])
     tx, ty = round(Int, layout.target[1]),   round(Int, layout.target[2])
 
-    (1 <= sx <= W && 1 <= sy <= H && hab[sx, sy]) ||
+    (_in_bounds(sx, sy, W, H) && hab[sx, sy]) ||
         throw(ArgumentError("inoculum cell ($sx, $sy) is outside habitat"))
-    (1 <= tx <= W && 1 <= ty <= H && hab[tx, ty]) ||
+    (_in_bounds(tx, ty, W, H) && hab[tx, ty]) ||
         throw(ArgumentError("target cell ($tx, $ty) is outside habitat"))
-
     (sx == tx && sy == ty) && return 0.0
 
     dist = fill(Inf, W, H)
     dist[sx, sy] = 0.0
-    src_idx = sx + (sy - 1) * W
-    tgt_idx = tx + (ty - 1) * W
-
+    src_idx = _cell_idx(sx, sy, W)
+    tgt_idx = _cell_idx(tx, ty, W)
     heap_d = Float64[0.0]
     heap_u = Int[src_idx]
 
     @inbounds while !isempty(heap_d)
         d, u = _heap_pop!(heap_d, heap_u)
         u == tgt_idx && return d
-        x = mod1(u, W)
-        y = div(u - 1, W) + 1
+        x, y = _idx_to_xy(u, W)
         d > dist[x, y] && continue
 
         for (dx, dy, step_cost) in OFFSETS_8
-            nx = x + dx
-            ny = y + dy
-            (1 <= nx <= W && 1 <= ny <= H && hab[nx, ny]) || continue
-            if dx != 0 && dy != 0
-                (hab[x + dx, y] && hab[x, y + dy]) || continue
-            end
+            nx, ny = x + dx, y + dy
+            (_in_bounds(nx, ny, W, H) && hab[nx, ny] && _can_step_diag(hab, x, y, dx, dy)) || continue
             nd = d + step_cost
             if nd < dist[nx, ny]
                 dist[nx, ny] = nd
-                _heap_push!(heap_d, heap_u, nd, nx + (ny - 1) * W)
+                _heap_push!(heap_d, heap_u, nd, _cell_idx(nx, ny, W))
             end
         end
     end

@@ -170,7 +170,6 @@ using .FrontVein
         init_area = count(body)
         cum_inflow = 0.0
         min_frontier = typemax(Int)
-        total_fb = 0
 
         for _ in 1:200
             frontier = frontier_nodes(net, body, active)
@@ -179,9 +178,8 @@ using .FrontVein
             nf == 0 && break
 
             J = fill(p.Q0 / nf, nf)
-            delivered, n_fb = deliver_and_fill!(body, counter, net, frontier, J, lc, p)
+            delivered, _ = deliver_and_fill!(body, counter, net, frontier, J, lc, p)
             cum_inflow += delivered
-            total_fb += n_fb
             activate_edges!(active, D, net, body, p)
         end
 

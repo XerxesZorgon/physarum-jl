@@ -16,6 +16,8 @@ include(joinpath(PROJECT_ROOT, "src", "FrontVein", "FrontVein.jl"))
 using .FrontVein
 using HypothesisTests, JSON3, Printf, Statistics
 
+include(joinpath(@__DIR__, "frontvein_common.jl"))
+
 const DEFAULT_N_SEEDS        = 8
 const DEFAULT_OUT_DIR        = joinpath("results", "frontvein_fidelity")
 const V2_SUBDIR              = "v2"
@@ -26,14 +28,12 @@ const F4_RADII               = (60.0, 80.0, 100.0, 120.0)
 const D1_TIMES               = (40.0, 80.0, 120.0)
 const D1_RADII               = (60.0, 100.0)
 const VEIN_THR               = 1.0
-const THICK_REL              = 0.1
 const RIM_TOL_CELLS          = 10.0
 const CELL_SIZE_MM           = 0.2
 const F1_MAX_HOLES           = 2
 const F2_MAX_CYCLE_RANK      = 2
 const F3_TARGET_RATIO        = 1.06
 const F3_RATIO_TOL           = 0.03
-const F3_SETTLE_DURATION     = 20.0
 const F4_MIN_RATIO           = 1.5
 const F4_MAX_PVAL            = 0.01
 const F5_FAST_FRONT_Q0       = 1.0
@@ -48,40 +48,6 @@ const F8_MID_LO_FRAC         = 0.25
 const F8_MID_HI_FRAC         = 0.75
 const F9_TARGET_ANGLE_DEG    = 45.0
 const F9_ANGLE_TOL_DEG       = 22.5
-const TIME_MATCH_EPS         = 1e-9
-
-# U-corridor geometry derived directly from FrontVein 077a layout constants (300x300, width=25,
-# U_ARM_GAP=100, U_OUTER_HEIGHT=88): left arm x=76:100, right arm x=201:225, y=107:194,
-# bottom bar y=107:131; continuous habitat spans [i-0.5, i+0.5) x [j-0.5, j+0.5).
-const U_W                    = FrontVein.U_DEFAULT_WIDTH
-const U_GAP                  = FrontVein.U_ARM_GAP
-const U_OUTER_H              = FrontVein.U_OUTER_HEIGHT
-const U_OUTER_W              = 2 * U_W + U_GAP
-const U_X_LEFT_0             = div(FrontVein.DEFAULT_W - U_OUTER_W, 2) + 1
-const U_X_LEFT_1             = U_X_LEFT_0 + U_W - 1
-const U_X_RIGHT_0            = U_X_LEFT_1 + U_GAP + 1
-const U_X_RIGHT_1            = U_X_RIGHT_0 + U_W - 1
-const U_Y_BOT_0              = div(FrontVein.DEFAULT_H - U_OUTER_H, 2) + 1
-const U_Y_BOT_1              = U_Y_BOT_0 + U_W - 1
-const U_Y_TOP_1              = U_Y_BOT_0 + U_OUTER_H - 1
-const U_LEFT_X_HI            = U_X_LEFT_1 + 0.5
-const U_RIGHT_X_LO           = U_X_RIGHT_0 - 0.5
-const U_BEND_Y_HI            = U_Y_BOT_1 + 0.5
-const U_LEFT_CX              = U_X_LEFT_0 + (U_W - 1) / 2.0
-const U_RIGHT_CX             = U_X_RIGHT_0 + (U_W - 1) / 2.0
-const U_BEND_CY              = U_Y_BOT_0 + (U_W - 1) / 2.0
-const U_TOP_CY               = U_Y_TOP_1 - (U_W - 1) / 2.0
-
-# Exact Euclidean geodesic inside the continuous habitat polygon from inoculum (88.0, 182.0)
-# through the two reflex inner-wall corners (100.5, 131.5) and (200.5, 131.5) to target (213.0, 182.0):
-#   leg dx = U_LEFT_X_HI - U_LEFT_CX = width/2 = 12.5
-#   leg dy = U_TOP_CY - U_BEND_Y_HI  = U_OUTER_HEIGHT - 1.5*width = 50.5
-#   bar    = U_RIGHT_X_LO - U_LEFT_X_HI = U_ARM_GAP = 100.0
-#   L_eucl = 2 * hypot(12.5, 50.5) + 100.0 ≈ 204.0481
-const U_EUCL_LEG_DX          = U_LEFT_X_HI - U_LEFT_CX
-const U_EUCL_LEG_DY          = U_TOP_CY - U_BEND_Y_HI
-const U_EUCL_BAR_SPAN        = U_RIGHT_X_LO - U_LEFT_X_HI
-const U_EUCL_GEODESIC        = 2.0 * hypot(U_EUCL_LEG_DX, U_EUCL_LEG_DY) + U_EUCL_BAR_SPAN
 
 function print_usage()
     println("Usage: julia --project scripts/fidelity_frontvein.jl [--seeds N] [--out DIR]")
@@ -154,51 +120,17 @@ _json_clean(v::AbstractVector) = [_json_clean(x) for x in v]
 _json_clean(d::AbstractDict) = Dict{String,Any}(string(k) => _json_clean(val) for (k, val) in d)
 _json_clean(x) = x
 
+_delta_direction(d::Float64)::String =
+    !isfinite(d) ? "undefined" : (d > 0 ? "increased" : (d < 0 ? "decreased" : "unchanged"))
+
 # ── Relative thick-vein & trunk-reach helpers (M15) ──────────────────────────
-
-function max_active_D(D::AbstractVector{<:Real}, active::AbstractVector{Bool})::Float64
-    d_max = 0.0
-    @inbounds for e in eachindex(D)
-        if active[e]
-            de = Float64(D[e])
-            if isfinite(de) && de > d_max
-                d_max = de
-            end
-        end
-    end
-    return d_max
-end
-
-function thick_graph_stats(net::FVNetwork, mask::BitVector)
-    parent = Dict{Int,Int}()
-    n_veins = 0
-    @inbounds for e in eachindex(mask)
-        if mask[e]
-            n_veins += 1
-            u, v = net.edges[e]
-            haskey(parent, u) || (parent[u] = u)
-            haskey(parent, v) || (parent[v] = v)
-            ru = FrontVein._uf_find!(parent, u)
-            rv = FrontVein._uf_find!(parent, v)
-            ru != rv && (parent[ru] = rv)
-        end
-    end
-    n_verts = length(parent)
-    n_comp = 0
-    for k in keys(parent)
-        FrontVein._uf_find!(parent, k) == k && (n_comp += 1)
-    end
-    cycle_rank = n_veins == 0 ? 0 : (n_veins - n_verts + n_comp)
-    return (n_veins = n_veins, cycle_rank = cycle_rank)
-end
 
 function relative_vein_snapshot(m::FVModel; rel::Float64 = THICK_REL)
     mask = thick_mask(m.D, m.active; rel = rel)
     gs = thick_graph_stats(m.net, mask)
     tr = trunk_reach(m.net, m.D, m.active, m.body, m.net.inoc_node; rel = rel)
-    dmax = max_active_D(m.D, m.active)
     return (
-        max_D           = dmax,
+        max_D           = max_active_D(m.D, m.active),
         n_veins_rel     = gs.n_veins,
         cycle_rank_rel  = gs.cycle_rank,
         trunk_gap_rel   = tr.gap,
@@ -209,37 +141,6 @@ function relative_vein_snapshot(m::FVModel; rel::Float64 = THICK_REL)
 end
 
 # ── Geometry helpers for F3 and F9 ───────────────────────────────────────────
-
-function nearest_active_reachable_node(m::FVModel, target::Tuple{Float64,Float64})::Int
-    net = m.net
-    n_nodes = length(net.xs)
-    visited = falses(n_nodes)
-    inoc = net.inoc_node
-    visited[inoc] = true
-    q = Int[inoc]
-    head = 1
-    @inbounds while head <= length(q)
-        u = q[head]
-        head += 1
-        for (v, e) in net.adj[u]
-            if m.active[e] && m.D[e] > 0.0 && !visited[v]
-                visited[v] = true
-                push!(q, v)
-            end
-        end
-    end
-    tx, ty = target
-    best_u = inoc
-    best_d2 = (net.xs[inoc] - tx)^2 + (net.ys[inoc] - ty)^2
-    @inbounds for u in q
-        d2 = (net.xs[u] - tx)^2 + (net.ys[u] - ty)^2
-        if d2 < best_d2
-            best_d2 = d2
-            best_u = u
-        end
-    end
-    return best_u
-end
 
 function ucorridor_lateral_offsets(net::FVNetwork, path_nodes::Vector{Int})
     left_signed  = Float64[]
@@ -347,6 +248,154 @@ function corner_trunk_reach_rel(
         n_veins_rel     = gs.n_veins,
         cycle_rank_rel  = gs.cycle_rank,
         max_D           = max_active_D(m.D, m.active),
+    )
+end
+
+# ── Post-run metric helpers (F3, F7, F8) ─────────────────────────────────────
+
+function _compute_f7_crossing(frames)
+    base_ratios = Float64[
+        fr.r_std / fr.r_mean for fr in frames
+        if F7_BASE_R_LO <= fr.r_mean <= F7_BASE_R_HI && fr.r_mean > 0.0
+    ]
+    iso_base = isempty(base_ratios) ? NaN : mean(base_ratios)
+    f7_t, f7_r = NaN, NaN
+    if isfinite(iso_base)
+        thresh = F7_MULT_THRESHOLD * iso_base
+        for fr in frames
+            if fr.r_mean > F7_BASE_R_HI && (fr.r_std / fr.r_mean) > thresh
+                f7_t, f7_r = fr.t, fr.r_mean
+                break
+            end
+        end
+    end
+    return (iso_base = iso_base, f7_t = f7_t, f7_r = f7_r)
+end
+
+function _compute_f8_speed(frames, final_t::Float64)::Float64
+    mid_ts, mid_rs = Float64[], Float64[]
+    for fr in frames
+        if F8_MID_LO_FRAC * final_t <= fr.t <= F8_MID_HI_FRAC * final_t
+            push!(mid_ts, fr.t)
+            push!(mid_rs, fr.r_mean)
+        end
+    end
+    return ols_slope(mid_ts, mid_rs)
+end
+
+function _measure_f3_ucorridor(model::FVModel, layout::FVLayout, run_f3_settle::Bool)
+    to_node = nearest_active_reachable_node(model, layout.target)
+    rem = hypot(model.net.xs[to_node] - layout.target[1],
+                model.net.ys[to_node] - layout.target[2])
+    sp_dijk = shortest_path_length(layout)
+    sp_eucl = U_EUCL_GEODESIC
+    cl = centre_line_length(layout)
+
+    function snapshot_paths()
+        lr = least_resistance_path(model.net, model.D, model.active, model.net.inoc_node, to_node)
+        mv = main_vein_path(model.net, model.D, model.active, model.net.inoc_node, to_node)
+        gs = thick_graph_stats(model.net, thick_mask(model.D, model.active; rel = THICK_REL))
+        n_fix = count(e -> model.active[e] && model.D[e] > VEIN_THR, eachindex(model.D))
+        return (
+            lr = lr, mv = mv,
+            lr_comp = lr.length + rem, mv_comp = mv.length + rem,
+            lat_lr = ucorridor_lateral_offsets(model.net, lr.nodes),
+            lat_mv = ucorridor_lateral_offsets(model.net, mv.nodes),
+            n_veins_rel = gs.n_veins, cycle_rank_rel = gs.cycle_rank,
+            n_veins_fixed = n_fix, max_D = max_active_D(model.D, model.active),
+        )
+    end
+
+    arr = snapshot_paths()
+    settle_info = nothing
+    if run_f3_settle
+        settle_ok, settle_steps_done = run_settle_phase!(model, to_node)
+        s = snapshot_paths()
+        settle_info = (
+            ok = settle_ok, steps_done = settle_steps_done,
+            lr_length = s.lr.length, lr_completed_length = s.lr_comp,
+            lr_resistance = s.lr.resistance,
+            lr_ratio_eucl = s.lr_comp / sp_eucl, lr_ratio_dijk = s.lr_comp / sp_dijk,
+            mv_length = s.mv.length, mv_completed_length = s.mv_comp,
+            mv_ratio_eucl = s.mv_comp / sp_eucl,
+            offsets_lr = s.lat_lr,
+            n_veins_rel = s.n_veins_rel, cycle_rank_rel = s.cycle_rank_rel,
+            n_veins_fixed = s.n_veins_fixed, max_D = s.max_D,
+        )
+    end
+
+    return (
+        to_node = to_node, to_dist = rem,
+        lr_length = arr.lr.length, lr_completed_length = arr.lr_comp,
+        lr_resistance = arr.lr.resistance,
+        lr_ratio_eucl = arr.lr_comp / sp_eucl, lr_ratio_dijk = arr.lr_comp / sp_dijk,
+        lr_raw_ratio_eucl = arr.lr.length / sp_eucl,
+        mv_length = arr.mv.length, mv_completed_length = arr.mv_comp,
+        mv_bottleneck = arr.mv.bottleneck,
+        mv_ratio_eucl = arr.mv_comp / sp_eucl, mv_raw_ratio_eucl = arr.mv.length / sp_eucl,
+        cl_ratio_dijk = cl / sp_dijk, cl_ratio_eucl = cl / sp_eucl,
+        offsets_lr = arr.lat_lr, offsets_mv = arr.lat_mv,
+        n_veins_rel = arr.n_veins_rel, cycle_rank_rel = arr.cycle_rank_rel,
+        n_veins_fixed = arr.n_veins_fixed, max_D = arr.max_D,
+        settle = settle_info,
+    )
+end
+
+function _summarize_offsets(offs)
+    return (
+        left_s  = mean_sd([o === nothing ? NaN : o.left_signed  for o in offs]),
+        right_s = mean_sd([o === nothing ? NaN : o.right_signed for o in offs]),
+        bend_s  = mean_sd([o === nothing ? NaN : o.bend_signed  for o in offs]),
+        left_a  = mean_sd([o === nothing ? NaN : o.left_abs     for o in offs])[1],
+        right_a = mean_sd([o === nothing ? NaN : o.right_abs    for o in offs])[1],
+        bend_a  = mean_sd([o === nothing ? NaN : o.bend_abs     for o in offs])[1],
+    )
+end
+
+function _summarize_d1_slice(
+    key::String,
+    flux_runs,
+    unif_runs,
+    get_rel,
+    get_ctx,
+    ctx_name::String,
+)
+    ext(runs, fn) = Float64[fn(r) for r in runs]
+    f_dm = ext(flux_runs, r -> (v = get_rel(r); v === nothing ? NaN : v.max_D))
+    u_dm = ext(unif_runs, r -> (v = get_rel(r); v === nothing ? NaN : v.max_D))
+    f_nv = ext(flux_runs, r -> (v = get_rel(r); v === nothing ? NaN : Float64(v.n_veins_rel)))
+    u_nv = ext(unif_runs, r -> (v = get_rel(r); v === nothing ? NaN : Float64(v.n_veins_rel)))
+    f_gp = ext(flux_runs, r -> (v = get_rel(r); v === nothing ? NaN : v.trunk_gap_rel))
+    u_gp = ext(unif_runs, r -> (v = get_rel(r); v === nothing ? NaN : v.trunk_gap_rel))
+    f_cx = ext(flux_runs, get_ctx)
+    u_cx = ext(unif_runs, get_ctx)
+    return (
+        key = key,
+        flux_max_D = mean_sd(f_dm), unif_max_D = mean_sd(u_dm),
+        flux_n_veins = mean_sd(f_nv), unif_n_veins = mean_sd(u_nv),
+        flux_gap = mean_sd(f_gp), unif_gap = mean_sd(u_gp),
+        flux_ctx = mean_sd(f_cx), unif_ctx = mean_sd(u_cx),
+        flux_n = count(isfinite, f_dm), unif_n = count(isfinite, u_dm),
+        per_seed = Dict(
+            "flux_max_D" => f_dm, "unif_max_D" => u_dm,
+            "flux_n_veins" => f_nv, "unif_n_veins" => u_nv,
+            "flux_trunk_gap" => f_gp, "unif_trunk_gap" => u_gp,
+            "flux_$(ctx_name)" => f_cx, "unif_$(ctx_name)" => u_cx,
+        ),
+    )
+end
+
+function _d1_slice_to_json(s, ctx_json_key::String)
+    return Dict(
+        "flux_n" => s.flux_n, "unif_n" => s.unif_n,
+        "flux_max_D_mean" => s.flux_max_D[1], "flux_max_D_sd" => s.flux_max_D[2],
+        "unif_max_D_mean" => s.unif_max_D[1], "unif_max_D_sd" => s.unif_max_D[2],
+        "flux_n_veins_mean" => s.flux_n_veins[1], "flux_n_veins_sd" => s.flux_n_veins[2],
+        "unif_n_veins_mean" => s.unif_n_veins[1], "unif_n_veins_sd" => s.unif_n_veins[2],
+        "flux_trunk_gap_mean" => s.flux_gap[1], "flux_trunk_gap_sd" => s.flux_gap[2],
+        "unif_trunk_gap_mean" => s.unif_gap[1], "unif_trunk_gap_sd" => s.unif_gap[2],
+        "flux_$(ctx_json_key)" => s.flux_ctx[1], "unif_$(ctx_json_key)" => s.unif_ctx[1],
+        "per_seed" => s.per_seed,
     )
 end
 
@@ -471,131 +520,11 @@ function run_single_case(
         final_r_std  = prof_end.std
     end
 
-    # F7: isotropic baseline (10 <= r_mean <= 20) and first 2x crossing
-    base_ratios = Float64[]
-    for fr in rec.frames
-        if F7_BASE_R_LO <= fr.r_mean <= F7_BASE_R_HI && fr.r_mean > 0.0
-            push!(base_ratios, fr.r_std / fr.r_mean)
-        end
-    end
-    iso_base = isempty(base_ratios) ? NaN : mean(base_ratios)
-    f7_t = NaN
-    f7_r = NaN
-    if isfinite(iso_base)
-        thresh = F7_MULT_THRESHOLD * iso_base
-        for fr in rec.frames
-            if fr.r_mean > F7_BASE_R_HI && (fr.r_std / fr.r_mean) > thresh
-                f7_t = fr.t
-                f7_r = fr.r_mean
-                break
-            end
-        end
-    end
-
-    # F8: front speed over middle half of run (0.25*final_t .. 0.75*final_t)
+    f7 = _compute_f7_crossing(rec.frames)
     final_t = model === nothing ? (isempty(rec.frames) ? 0.0 : rec.frames[end].t) : model.t
-    mid_ts = Float64[]
-    mid_rs = Float64[]
-    for fr in rec.frames
-        if F8_MID_LO_FRAC * final_t <= fr.t <= F8_MID_HI_FRAC * final_t
-            push!(mid_ts, fr.t)
-            push!(mid_rs, fr.r_mean)
-        end
-    end
-    speed_cells = ols_slope(mid_ts, mid_rs)
-
-    # F3: arrival metrics + optional 20-tu settle phase (body fixed, target node as only sink)
-    f3_info = nothing
-    if layout.name == "ucorridor" && model !== nothing && layout.target !== nothing
-        to_node = nearest_active_reachable_node(model, layout.target)
-        rem = hypot(model.net.xs[to_node] - layout.target[1],
-                    model.net.ys[to_node] - layout.target[2])
-        sp_dijk = shortest_path_length(layout)
-        sp_eucl = U_EUCL_GEODESIC
-        cl = centre_line_length(layout)
-
-        lr = least_resistance_path(model.net, model.D, model.active, model.net.inoc_node, to_node)
-        mv = main_vein_path(model.net, model.D, model.active, model.net.inoc_node, to_node)
-        lr_comp = lr.length + rem
-        mv_comp = mv.length + rem
-        lat_lr = ucorridor_lateral_offsets(model.net, lr.nodes)
-        lat_mv = ucorridor_lateral_offsets(model.net, mv.nodes)
-        arr_mask = thick_mask(model.D, model.active; rel = THICK_REL)
-        arr_gs = thick_graph_stats(model.net, arr_mask)
-        arr_n_fixed = count(e -> model.active[e] && model.D[e] > VEIN_THR, eachindex(model.D))
-        arr_max_D = max_active_D(model.D, model.active)
-
-        settle_info = nothing
-        if run_f3_settle
-            settle_steps = round(Int, F3_SETTLE_DURATION / model.params.dt)
-            settle_frontier = Int[to_node]
-            settle_ok = true
-            settle_steps_done = 0
-            for s in 1:settle_steps
-                _, st_s = solve_flow!(
-                    model.q, model.p_node, model.net, model.D, model.active,
-                    settle_frontier, :flux, model.params.Q0,
-                )
-                if st_s != :ok
-                    settle_ok = false
-                    break
-                end
-                adapt!(model.D, model.q, model.active, model.params)
-                settle_steps_done = s
-            end
-            lr_s = least_resistance_path(model.net, model.D, model.active, model.net.inoc_node, to_node)
-            mv_s = main_vein_path(model.net, model.D, model.active, model.net.inoc_node, to_node)
-            lr_s_comp = lr_s.length + rem
-            mv_s_comp = mv_s.length + rem
-            lat_lr_s = ucorridor_lateral_offsets(model.net, lr_s.nodes)
-            s_mask = thick_mask(model.D, model.active; rel = THICK_REL)
-            s_gs = thick_graph_stats(model.net, s_mask)
-            s_n_fixed = count(e -> model.active[e] && model.D[e] > VEIN_THR, eachindex(model.D))
-            s_max_D = max_active_D(model.D, model.active)
-            settle_info = (
-                ok                  = settle_ok,
-                steps_done          = settle_steps_done,
-                lr_length           = lr_s.length,
-                lr_completed_length = lr_s_comp,
-                lr_resistance       = lr_s.resistance,
-                lr_ratio_eucl       = lr_s_comp / sp_eucl,
-                lr_ratio_dijk       = lr_s_comp / sp_dijk,
-                mv_length           = mv_s.length,
-                mv_completed_length = mv_s_comp,
-                mv_ratio_eucl       = mv_s_comp / sp_eucl,
-                offsets_lr          = lat_lr_s,
-                n_veins_rel         = s_gs.n_veins,
-                cycle_rank_rel      = s_gs.cycle_rank,
-                n_veins_fixed       = s_n_fixed,
-                max_D               = s_max_D,
-            )
-        end
-
-        f3_info = (
-            to_node             = to_node,
-            to_dist             = rem,
-            lr_length           = lr.length,
-            lr_completed_length = lr_comp,
-            lr_resistance       = lr.resistance,
-            lr_ratio_eucl       = lr_comp / sp_eucl,
-            lr_ratio_dijk       = lr_comp / sp_dijk,
-            lr_raw_ratio_eucl   = lr.length / sp_eucl,
-            mv_length           = mv.length,
-            mv_completed_length = mv_comp,
-            mv_bottleneck       = mv.bottleneck,
-            mv_ratio_eucl       = mv_comp / sp_eucl,
-            mv_raw_ratio_eucl   = mv.length / sp_eucl,
-            cl_ratio_dijk       = cl / sp_dijk,
-            cl_ratio_eucl       = cl / sp_eucl,
-            offsets_lr          = lat_lr,
-            offsets_mv          = lat_mv,
-            n_veins_rel         = arr_gs.n_veins,
-            cycle_rank_rel      = arr_gs.cycle_rank,
-            n_veins_fixed       = arr_n_fixed,
-            max_D               = arr_max_D,
-            settle              = settle_info,
-        )
-    end
+    speed_cells = _compute_f8_speed(rec.frames, final_t)
+    f3_info = (layout.name == "ucorridor" && model !== nothing && layout.target !== nothing) ?
+        _measure_f3_ucorridor(model, layout, run_f3_settle) : nothing
 
     rstar_snap = r_star === nothing ? nothing : get(r_snaps, Float64(r_star), nothing)
 
@@ -618,9 +547,9 @@ function run_single_case(
         t_snaps             = t_snaps,
         corner_fixed        = corner_fixed[],
         corner_rel          = corner_rel[],
-        iso_base            = iso_base,
-        f7_t                = f7_t,
-        f7_r                = f7_r,
+        iso_base            = f7.iso_base,
+        f7_t                = f7.f7_t,
+        f7_r                = f7.f7_r,
         speed_cells         = speed_cells,
         f3_info             = f3_info,
     )
@@ -804,12 +733,11 @@ function main()
     f3_mv_raw_m, f3_mv_raw_s = mean_sd(f3_mv_raw_ratios)
     f3_arr_nv_m, f3_arr_nv_s = mean_sd(f3_arr_nv_rel)
 
-    f3_left_s_m,  f3_left_s_sd  = mean_sd([r.f3_info === nothing ? NaN : r.f3_info.offsets_lr.left_signed  for r in ucorridor_flux])
-    f3_right_s_m, f3_right_s_sd = mean_sd([r.f3_info === nothing ? NaN : r.f3_info.offsets_lr.right_signed for r in ucorridor_flux])
-    f3_bend_s_m,  f3_bend_s_sd  = mean_sd([r.f3_info === nothing ? NaN : r.f3_info.offsets_lr.bend_signed  for r in ucorridor_flux])
-    f3_left_a_m,  _             = mean_sd([r.f3_info === nothing ? NaN : r.f3_info.offsets_lr.left_abs     for r in ucorridor_flux])
-    f3_right_a_m, _             = mean_sd([r.f3_info === nothing ? NaN : r.f3_info.offsets_lr.right_abs    for r in ucorridor_flux])
-    f3_bend_a_m,  _             = mean_sd([r.f3_info === nothing ? NaN : r.f3_info.offsets_lr.bend_abs     for r in ucorridor_flux])
+    f3_off = _summarize_offsets([r.f3_info === nothing ? nothing : r.f3_info.offsets_lr for r in ucorridor_flux])
+    f3_left_s_m,  f3_left_s_sd  = f3_off.left_s
+    f3_right_s_m, f3_right_s_sd = f3_off.right_s
+    f3_bend_s_m,  f3_bend_s_sd  = f3_off.bend_s
+    f3_left_a_m, f3_right_a_m, f3_bend_a_m = f3_off.left_a, f3_off.right_a, f3_off.bend_a
 
     # Settle phase
     f3_s_ok         = [r.f3_info !== nothing && r.f3_info.settle !== nothing && r.f3_info.settle.ok for r in ucorridor_flux]
@@ -825,12 +753,14 @@ function main()
     f3_s_cr_m,  f3_s_cr_s  = mean_sd([c for c in f3_s_cr_rel if c >= 0])
     f3_s_nfx_m, f3_s_nfx_s = mean_sd(f3_s_nv_fix)
     f3_s_dm_m,  f3_s_dm_s  = mean_sd(f3_s_dmax)
-    f3_s_left_s_m,  f3_s_left_s_sd  = mean_sd([r.f3_info === nothing || r.f3_info.settle === nothing ? NaN : r.f3_info.settle.offsets_lr.left_signed  for r in ucorridor_flux])
-    f3_s_right_s_m, f3_s_right_s_sd = mean_sd([r.f3_info === nothing || r.f3_info.settle === nothing ? NaN : r.f3_info.settle.offsets_lr.right_signed for r in ucorridor_flux])
-    f3_s_bend_s_m,  f3_s_bend_s_sd  = mean_sd([r.f3_info === nothing || r.f3_info.settle === nothing ? NaN : r.f3_info.settle.offsets_lr.bend_signed  for r in ucorridor_flux])
-    f3_s_left_a_m,  _               = mean_sd([r.f3_info === nothing || r.f3_info.settle === nothing ? NaN : r.f3_info.settle.offsets_lr.left_abs     for r in ucorridor_flux])
-    f3_s_right_a_m, _               = mean_sd([r.f3_info === nothing || r.f3_info.settle === nothing ? NaN : r.f3_info.settle.offsets_lr.right_abs    for r in ucorridor_flux])
-    f3_s_bend_a_m,  _               = mean_sd([r.f3_info === nothing || r.f3_info.settle === nothing ? NaN : r.f3_info.settle.offsets_lr.bend_abs     for r in ucorridor_flux])
+    f3_s_off = _summarize_offsets([
+        r.f3_info === nothing || r.f3_info.settle === nothing ? nothing : r.f3_info.settle.offsets_lr
+        for r in ucorridor_flux
+    ])
+    f3_s_left_s_m,  f3_s_left_s_sd  = f3_s_off.left_s
+    f3_s_right_s_m, f3_s_right_s_sd = f3_s_off.right_s
+    f3_s_bend_s_m,  f3_s_bend_s_sd  = f3_s_off.bend_s
+    f3_s_left_a_m, f3_s_right_a_m, f3_s_bend_a_m = f3_s_off.left_a, f3_s_off.right_a, f3_s_off.bend_a
 
     f3_pass = isfinite(f3_lr_m) && abs(f3_lr_m - F3_TARGET_RATIO) <= F3_RATIO_TOL && f3_lr_m < u_cl_ratio_eucl
     f3_nondisc = abs(u_cl_ratio_eucl - F3_TARGET_RATIO) < F3_RATIO_TOL
@@ -871,7 +801,7 @@ function main()
     f5_bm, f5_bs = mean_sd(f5_base_rel)
     f5_fm, f5_fs = mean_sd(f5_fast_rel)
     f5_delta = f5_fm - f5_bm
-    f5_dir = !isfinite(f5_delta) ? "undefined" : (f5_delta > 0 ? "increased" : (f5_delta < 0 ? "decreased" : "unchanged"))
+    f5_dir = _delta_direction(f5_delta)
     f5_p_gt  = mann_whitney_p(f5_fast_rel, f5_base_rel; tail = :right)
     f5_p_two = mann_whitney_p(f5_fast_rel, f5_base_rel; tail = :both)
     f5_pass = isfinite(f5_delta) && f5_delta > 0.0 && isfinite(f5_p_gt) && f5_p_gt < F5_MAX_PVAL
@@ -887,7 +817,7 @@ function main()
     f5b_fast_rel = Float64[r.rstar_rel === nothing ? NaN : r.rstar_rel.trunk_gap_rel for r in centre_flux_fast_q0]
     f5b_fm, f5b_fs = mean_sd(f5b_fast_rel)
     f5b_delta = f5b_fm - f5_bm
-    f5b_dir = !isfinite(f5b_delta) ? "undefined" : (f5b_delta > 0 ? "increased" : (f5b_delta < 0 ? "decreased" : "unchanged"))
+    f5b_dir = _delta_direction(f5b_delta)
     f5b_p_gt  = mann_whitney_p(f5b_fast_rel, f5_base_rel; tail = :right)
     f5b_p_two = mann_whitney_p(f5b_fast_rel, f5_base_rel; tail = :both)
     f5b_fast_fix = Float64[r.rstar_frame === nothing ? NaN : r.rstar_frame.tip_to_rim for r in centre_flux_fast_q0]
@@ -942,58 +872,22 @@ function main()
     f9_measured = "rel flux $(count(f9_f_rel_reach))/$n_seeds (gap $(fmt_pm(f9_fgm, f9_fgs))), unif $(count(f9_u_rel_reach))/$n_seeds (gap $(fmt_pm(f9_ugm, f9_ugs))); fixed D>1 $(count(f9_f_fix_reach))/$n_seeds; arr $(fmt_pm(f9_fam, f9_fas; digits = 1)) vs $(fmt_pm(f9_uam, f9_uas; digits = 1))"
 
     # D1 diagnostic (REPORTED): flux vs uniform at matched t = 40, 80, 120 and matched r̄ = 60, 100
-    function summarize_d1_time(T::Float64)
-        f_dm = Float64[haskey(r.t_snaps, T) ? r.t_snaps[T].rel.max_D         : NaN for r in centre_flux]
-        u_dm = Float64[haskey(r.t_snaps, T) ? r.t_snaps[T].rel.max_D         : NaN for r in centre_uniform]
-        f_nv = Float64[haskey(r.t_snaps, T) ? Float64(r.t_snaps[T].rel.n_veins_rel) : NaN for r in centre_flux]
-        u_nv = Float64[haskey(r.t_snaps, T) ? Float64(r.t_snaps[T].rel.n_veins_rel) : NaN for r in centre_uniform]
-        f_gp = Float64[haskey(r.t_snaps, T) ? r.t_snaps[T].rel.trunk_gap_rel : NaN for r in centre_flux]
-        u_gp = Float64[haskey(r.t_snaps, T) ? r.t_snaps[T].rel.trunk_gap_rel : NaN for r in centre_uniform]
-        f_rm = Float64[haskey(r.t_snaps, T) ? r.t_snaps[T].r_mean            : NaN for r in centre_flux]
-        u_rm = Float64[haskey(r.t_snaps, T) ? r.t_snaps[T].r_mean            : NaN for r in centre_uniform]
-        return (
-            key = "t=$(Int(T))",
-            flux_max_D = mean_sd(f_dm), unif_max_D = mean_sd(u_dm),
-            flux_n_veins = mean_sd(f_nv), unif_n_veins = mean_sd(u_nv),
-            flux_gap = mean_sd(f_gp), unif_gap = mean_sd(u_gp),
-            flux_r_mean = mean_sd(f_rm), unif_r_mean = mean_sd(u_rm),
-            flux_n = count(isfinite, f_dm), unif_n = count(isfinite, u_dm),
-            per_seed = Dict(
-                "flux_max_D" => f_dm, "unif_max_D" => u_dm,
-                "flux_n_veins" => f_nv, "unif_n_veins" => u_nv,
-                "flux_trunk_gap" => f_gp, "unif_trunk_gap" => u_gp,
-                "flux_r_mean" => f_rm, "unif_r_mean" => u_rm,
-            ),
-        )
-    end
-
-    function summarize_d1_radius(R::Float64)
-        f_dm = Float64[haskey(r.r_snaps, R) && r.r_snaps[R].rel !== nothing ? r.r_snaps[R].rel.max_D         : NaN for r in centre_flux]
-        u_dm = Float64[haskey(r.r_snaps, R) && r.r_snaps[R].rel !== nothing ? r.r_snaps[R].rel.max_D         : NaN for r in centre_uniform]
-        f_nv = Float64[haskey(r.r_snaps, R) && r.r_snaps[R].rel !== nothing ? Float64(r.r_snaps[R].rel.n_veins_rel) : NaN for r in centre_flux]
-        u_nv = Float64[haskey(r.r_snaps, R) && r.r_snaps[R].rel !== nothing ? Float64(r.r_snaps[R].rel.n_veins_rel) : NaN for r in centre_uniform]
-        f_gp = Float64[haskey(r.r_snaps, R) && r.r_snaps[R].rel !== nothing ? r.r_snaps[R].rel.trunk_gap_rel : NaN for r in centre_flux]
-        u_gp = Float64[haskey(r.r_snaps, R) && r.r_snaps[R].rel !== nothing ? r.r_snaps[R].rel.trunk_gap_rel : NaN for r in centre_uniform]
-        f_tm = Float64[haskey(r.r_snaps, R) ? r.r_snaps[R].frame.t : NaN for r in centre_flux]
-        u_tm = Float64[haskey(r.r_snaps, R) ? r.r_snaps[R].frame.t : NaN for r in centre_uniform]
-        return (
-            key = "r=$(Int(R))",
-            flux_max_D = mean_sd(f_dm), unif_max_D = mean_sd(u_dm),
-            flux_n_veins = mean_sd(f_nv), unif_n_veins = mean_sd(u_nv),
-            flux_gap = mean_sd(f_gp), unif_gap = mean_sd(u_gp),
-            flux_t = mean_sd(f_tm), unif_t = mean_sd(u_tm),
-            flux_n = count(isfinite, f_dm), unif_n = count(isfinite, u_dm),
-            per_seed = Dict(
-                "flux_max_D" => f_dm, "unif_max_D" => u_dm,
-                "flux_n_veins" => f_nv, "unif_n_veins" => u_nv,
-                "flux_trunk_gap" => f_gp, "unif_trunk_gap" => u_gp,
-                "flux_t" => f_tm, "unif_t" => u_tm,
-            ),
-        )
-    end
-
-    d1_t = Dict(T => summarize_d1_time(T) for T in D1_TIMES)
-    d1_r = Dict(R => summarize_d1_radius(R) for R in D1_RADII)
+    d1_t = Dict(
+        T => _summarize_d1_slice(
+            "t=$(Int(T))", centre_flux, centre_uniform,
+            r -> haskey(r.t_snaps, T) ? r.t_snaps[T].rel : nothing,
+            r -> haskey(r.t_snaps, T) ? r.t_snaps[T].r_mean : NaN,
+            "r_mean",
+        ) for T in D1_TIMES
+    )
+    d1_r = Dict(
+        R => _summarize_d1_slice(
+            "r=$(Int(R))", centre_flux, centre_uniform,
+            r -> haskey(r.r_snaps, R) ? r.r_snaps[R].rel : nothing,
+            r -> haskey(r.r_snaps, R) ? r.r_snaps[R].frame.t : NaN,
+            "t",
+        ) for R in D1_RADII
+    )
     d1_t120 = d1_t[120.0]
     d1_r100 = d1_r[100.0]
     d1_measured = "t=120 maxD $(fmt_pm(d1_t120.flux_max_D...)) vs $(fmt_pm(d1_t120.unif_max_D...)), veins $(fmt_pm(d1_t120.flux_n_veins...; digits=1)) vs $(fmt_pm(d1_t120.unif_n_veins...; digits=1)), gap $(fmt_pm(d1_t120.flux_gap...)) vs $(fmt_pm(d1_t120.unif_gap...)); r̄=100 maxD $(fmt_pm(d1_r100.flux_max_D...)) vs $(fmt_pm(d1_r100.unif_max_D...)), gap $(fmt_pm(d1_r100.flux_gap...)) vs $(fmt_pm(d1_r100.unif_gap...))"
@@ -1076,7 +970,7 @@ function main()
     println(md, "- **F2 (Tree coarsening and trunks):** Centre flux at R* = $(Int(R_STAR_CENTRE)) with relative threshold `D ≥ 0.1·max D` (mean max D = $(fmt_pm(f2_dmax_m, f2_dmax_s))): $(count(f2_pass_vec))/$n_seeds passed; thick veins = $(fmt_pm(f2_nv_rel_m, f2_nv_rel_s)), cycle rank = $(fmt_pm(f2_cr_rel_m, f2_cr_rel_s)), `trunk_reach` gap = $(fmt_pm(f2_gap_rel_m, f2_gap_rel_s)) cells (within $(Int(RIM_TOL_CELLS)) cells of rim in $(count(f2_reach_rel))/$n_seeds seeds). Fixed `D > 1.0` alongside: $(count(f2_pass_fix_vec))/$n_seeds passed; thick veins = $(fmt_pm(f2_nv_fix_m, f2_nv_fix_s)), cycle rank = $(fmt_pm(f2_cr_fix_m, f2_cr_fix_s)), tip-to-rim = $(fmt_pm(f2_tip_fix_m, f2_tip_fix_s)) cells (rim $(count(f2_reach_fix))/$n_seeds).")
     println(md, "- **F3 (U-corridor centre-in-centre + settle):** At arrival (stop `:far` within 5 cells of target; endpoint remainder = $(fmt_pm(f3_td_m, f3_td_s; digits = 2)) cells), the completed `least_resistance_path` length is $(fmt_pm(f3_lr_len_m, f3_lr_len_s; digits = 2)) cells → ratio to exact Euclidean geodesic ($(fmt_f(u_sp_eucl; digits = 4))) = **$(fmt_pm(f3_lr_m, f3_lr_s; digits = 4))** (centre-line ratio = $(fmt_f(u_cl_ratio_eucl; digits = 3)); Dijkstra denominator ratio = $(fmt_pm(f3_lr_dk_m, f3_lr_dk_s; digits = 4))). Secondary `main_vein_path` (widest) completed ratio = $(fmt_pm(f3_mv_m, f3_mv_s; digits = 4)) (uncompleted raw = $(fmt_pm(f3_mv_raw_m, f3_mv_raw_s; digits = 4))). Arrival lateral offsets of LR path (signed + toward inner wall; mean |offset| in parentheses): left arm $(fmt_pm(f3_left_s_m, f3_left_s_sd)) ($(fmt_f(f3_left_a_m; digits = 2))), right arm $(fmt_pm(f3_right_s_m, f3_right_s_sd)) ($(fmt_f(f3_right_a_m; digits = 2))), bend $(fmt_pm(f3_bend_s_m, f3_bend_s_sd)) ($(fmt_f(f3_bend_a_m; digits = 2))) cells; arrival thick veins (rel 0.1) = $(fmt_pm(f3_arr_nv_m, f3_arr_nv_s; digits = 1)). " *
         (f3_nondisc ? "Marked **NON-DISCRIMINATING**. " : "") *
-        "**Settle phase (REPORTED; $(Int(F3_SETTLE_DURATION)) tu = $(round(Int, F3_SETTLE_DURATION / 0.1)) steps, body fixed, target node as only sink; ok $(count(f3_s_ok))/$n_seeds):** completed LR ratio = **$(fmt_pm(f3_s_lr_m, f3_s_lr_s; digits = 4))** (widest = $(fmt_pm(f3_s_mv_m, f3_s_mv_s; digits = 4))); settled lateral offsets: left arm $(fmt_pm(f3_s_left_s_m, f3_s_left_s_sd)) ($(fmt_f(f3_s_left_a_m; digits = 2))), right arm $(fmt_pm(f3_s_right_s_m, f3_s_right_s_sd)) ($(fmt_f(f3_s_right_a_m; digits = 2))), bend $(fmt_pm(f3_s_bend_s_m, f3_s_bend_s_sd)) ($(fmt_f(f3_s_bend_a_m; digits = 2))) cells; thick veins after settling = $(fmt_pm(f3_s_nv_m, f3_s_nv_s; digits = 1)) (rel 0.1; cycle rank $(fmt_pm(f3_s_cr_m, f3_s_cr_s; digits = 2)), max D $(fmt_pm(f3_s_dm_m, f3_s_dm_s; digits = 2)), fixed D>1 = $(fmt_pm(f3_s_nfx_m, f3_s_nfx_s; digits = 1))).")
+        "**Settle phase (REPORTED; $(Int(SETTLE_DURATION)) tu = $(round(Int, SETTLE_DURATION / FrontVeinParams().dt)) steps, body fixed, target node as only sink; ok $(count(f3_s_ok))/$n_seeds):** completed LR ratio = **$(fmt_pm(f3_s_lr_m, f3_s_lr_s; digits = 4))** (widest = $(fmt_pm(f3_s_mv_m, f3_s_mv_s; digits = 4))); settled lateral offsets: left arm $(fmt_pm(f3_s_left_s_m, f3_s_left_s_sd)) ($(fmt_f(f3_s_left_a_m; digits = 2))), right arm $(fmt_pm(f3_s_right_s_m, f3_s_right_s_sd)) ($(fmt_f(f3_s_right_a_m; digits = 2))), bend $(fmt_pm(f3_s_bend_s_m, f3_s_bend_s_sd)) ($(fmt_f(f3_s_bend_a_m; digits = 2))) cells; thick veins after settling = $(fmt_pm(f3_s_nv_m, f3_s_nv_s; digits = 1)) (rel 0.1; cycle rank $(fmt_pm(f3_s_cr_m, f3_s_cr_s; digits = 2)), max D $(fmt_pm(f3_s_dm_m, f3_s_dm_s; digits = 2)), fixed D>1 = $(fmt_pm(f3_s_nfx_m, f3_s_nfx_s; digits = 1))).")
     f4_parts = String[]
     for R in F4_RADII
         d = f4_by_r[R]
@@ -1095,11 +989,11 @@ function main()
     println(md, "|---|---|---|---|---|---|---|---|")
     for T in D1_TIMES
         s = d1_t[T]
-        println(md, "| t = $(Int(T)) | $(fmt_pm(s.flux_max_D...)) | $(fmt_pm(s.unif_max_D...)) | $(fmt_pm(s.flux_n_veins...; digits=1)) | $(fmt_pm(s.unif_n_veins...; digits=1)) | $(fmt_pm(s.flux_gap...)) | $(fmt_pm(s.unif_gap...)) | r̄ flux $(fmt_pm(s.flux_r_mean...; digits=1)) vs unif $(fmt_pm(s.unif_r_mean...; digits=1)) |")
+        println(md, "| t = $(Int(T)) | $(fmt_pm(s.flux_max_D...)) | $(fmt_pm(s.unif_max_D...)) | $(fmt_pm(s.flux_n_veins...; digits=1)) | $(fmt_pm(s.unif_n_veins...; digits=1)) | $(fmt_pm(s.flux_gap...)) | $(fmt_pm(s.unif_gap...)) | r̄ flux $(fmt_pm(s.flux_ctx...; digits=1)) vs unif $(fmt_pm(s.unif_ctx...; digits=1)) |")
     end
     for R in D1_RADII
         s = d1_r[R]
-        println(md, "| r̄ = $(Int(R)) | $(fmt_pm(s.flux_max_D...)) | $(fmt_pm(s.unif_max_D...)) | $(fmt_pm(s.flux_n_veins...; digits=1)) | $(fmt_pm(s.unif_n_veins...; digits=1)) | $(fmt_pm(s.flux_gap...)) | $(fmt_pm(s.unif_gap...)) | t flux $(fmt_pm(s.flux_t...; digits=1)) vs unif $(fmt_pm(s.unif_t...; digits=1)) |")
+        println(md, "| r̄ = $(Int(R)) | $(fmt_pm(s.flux_max_D...)) | $(fmt_pm(s.unif_max_D...)) | $(fmt_pm(s.flux_n_veins...; digits=1)) | $(fmt_pm(s.unif_n_veins...; digits=1)) | $(fmt_pm(s.flux_gap...)) | $(fmt_pm(s.unif_gap...)) | t flux $(fmt_pm(s.flux_ctx...; digits=1)) vs unif $(fmt_pm(s.unif_ctx...; digits=1)) |")
     end
 
     if !isempty(anomalies)
@@ -1144,36 +1038,8 @@ function main()
         )
     end
 
-    d1_json_t = Dict{String,Any}()
-    for T in D1_TIMES
-        s = d1_t[T]
-        d1_json_t[string(Int(T))] = Dict(
-            "flux_n" => s.flux_n, "unif_n" => s.unif_n,
-            "flux_max_D_mean" => s.flux_max_D[1], "flux_max_D_sd" => s.flux_max_D[2],
-            "unif_max_D_mean" => s.unif_max_D[1], "unif_max_D_sd" => s.unif_max_D[2],
-            "flux_n_veins_mean" => s.flux_n_veins[1], "flux_n_veins_sd" => s.flux_n_veins[2],
-            "unif_n_veins_mean" => s.unif_n_veins[1], "unif_n_veins_sd" => s.unif_n_veins[2],
-            "flux_trunk_gap_mean" => s.flux_gap[1], "flux_trunk_gap_sd" => s.flux_gap[2],
-            "unif_trunk_gap_mean" => s.unif_gap[1], "unif_trunk_gap_sd" => s.unif_gap[2],
-            "flux_r_mean" => s.flux_r_mean[1], "unif_r_mean" => s.unif_r_mean[1],
-            "per_seed" => s.per_seed,
-        )
-    end
-    d1_json_r = Dict{String,Any}()
-    for R in D1_RADII
-        s = d1_r[R]
-        d1_json_r[string(Int(R))] = Dict(
-            "flux_n" => s.flux_n, "unif_n" => s.unif_n,
-            "flux_max_D_mean" => s.flux_max_D[1], "flux_max_D_sd" => s.flux_max_D[2],
-            "unif_max_D_mean" => s.unif_max_D[1], "unif_max_D_sd" => s.unif_max_D[2],
-            "flux_n_veins_mean" => s.flux_n_veins[1], "flux_n_veins_sd" => s.flux_n_veins[2],
-            "unif_n_veins_mean" => s.unif_n_veins[1], "unif_n_veins_sd" => s.unif_n_veins[2],
-            "flux_trunk_gap_mean" => s.flux_gap[1], "flux_trunk_gap_sd" => s.flux_gap[2],
-            "unif_trunk_gap_mean" => s.unif_gap[1], "unif_trunk_gap_sd" => s.unif_gap[2],
-            "flux_t_mean" => s.flux_t[1], "unif_t_mean" => s.unif_t[1],
-            "per_seed" => s.per_seed,
-        )
-    end
+    d1_json_t = Dict{String,Any}(string(Int(T)) => _d1_slice_to_json(d1_t[T], "r_mean") for T in D1_TIMES)
+    d1_json_r = Dict{String,Any}(string(Int(R)) => _d1_slice_to_json(d1_r[R], "t_mean") for R in D1_RADII)
 
     report_obj = Dict{String,Any}(
         "version"       => "v2 (M15)",
@@ -1238,7 +1104,7 @@ function main()
                     ),
                 ),
                 "settle" => Dict(
-                    "duration_tu" => F3_SETTLE_DURATION,
+                    "duration_tu" => SETTLE_DURATION,
                     "n_ok" => count(f3_s_ok),
                     "lr_ratio_eucl_mean" => f3_s_lr_m, "lr_ratio_eucl_sd" => f3_s_lr_s,
                     "mv_ratio_eucl_mean" => f3_s_mv_m, "mv_ratio_eucl_sd" => f3_s_mv_s,

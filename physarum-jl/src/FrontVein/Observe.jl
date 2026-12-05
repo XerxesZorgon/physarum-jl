@@ -5,6 +5,7 @@ const N_ANGLE_BINS_QUADRANT = 90
 const N_FOURIER_FULL        = 12
 const N_FOURIER_QUADRANT    = 6
 const RAY_STEP_CELLS        = 0.5
+const RAY_DIR_EPS           = 1e-12
 const FLUX_CONC_FRAC        = 0.5
 const DEFAULT_VEIN_THR      = 1.0
 const DEFAULT_THICK_REL     = 0.1
@@ -48,41 +49,47 @@ function count_components_8(mask::AbstractMatrix{Bool})::Int
     return n_comp
 end
 
+function _flood_fill_false_4!(
+    visited::BitMatrix,
+    mask::AbstractMatrix{Bool},
+    queue::Vector{Tuple{Int,Int}},
+    si::Int,
+    sj::Int,
+)
+    W, H = size(mask)
+    visited[si, sj] = true
+    empty!(queue)
+    push!(queue, (si, sj))
+    head = 1
+    @inbounds while head <= length(queue)
+        ci, cj = queue[head]
+        head += 1
+        if ci > 1 && !mask[ci - 1, cj] && !visited[ci - 1, cj]
+            visited[ci - 1, cj] = true; push!(queue, (ci - 1, cj))
+        end
+        if ci < W && !mask[ci + 1, cj] && !visited[ci + 1, cj]
+            visited[ci + 1, cj] = true; push!(queue, (ci + 1, cj))
+        end
+        if cj > 1 && !mask[ci, cj - 1] && !visited[ci, cj - 1]
+            visited[ci, cj - 1] = true; push!(queue, (ci, cj - 1))
+        end
+        if cj < H && !mask[ci, cj + 1] && !visited[ci, cj + 1]
+            visited[ci, cj + 1] = true; push!(queue, (ci, cj + 1))
+        end
+    end
+end
+
 function _exterior_background(mask::AbstractMatrix{Bool})::BitMatrix
     W, H = size(mask)
     ext = falses(W, H)
     queue = Tuple{Int,Int}[]
-
-    function bfs!(si::Int, sj::Int)
-        ext[si, sj] = true
-        empty!(queue)
-        push!(queue, (si, sj))
-        head = 1
-        @inbounds while head <= length(queue)
-            ci, cj = queue[head]
-            head += 1
-            if ci > 1 && !mask[ci - 1, cj] && !ext[ci - 1, cj]
-                ext[ci - 1, cj] = true; push!(queue, (ci - 1, cj))
-            end
-            if ci < W && !mask[ci + 1, cj] && !ext[ci + 1, cj]
-                ext[ci + 1, cj] = true; push!(queue, (ci + 1, cj))
-            end
-            if cj > 1 && !mask[ci, cj - 1] && !ext[ci, cj - 1]
-                ext[ci, cj - 1] = true; push!(queue, (ci, cj - 1))
-            end
-            if cj < H && !mask[ci, cj + 1] && !ext[ci, cj + 1]
-                ext[ci, cj + 1] = true; push!(queue, (ci, cj + 1))
-            end
-        end
-    end
-
     @inbounds for i in 1:W
-        if !mask[i, 1] && !ext[i, 1]; bfs!(i, 1); end
-        if !mask[i, H] && !ext[i, H]; bfs!(i, H); end
+        (!mask[i, 1] && !ext[i, 1]) && _flood_fill_false_4!(ext, mask, queue, i, 1)
+        (!mask[i, H] && !ext[i, H]) && _flood_fill_false_4!(ext, mask, queue, i, H)
     end
     @inbounds for j in 2:(H - 1)
-        if !mask[1, j] && !ext[1, j]; bfs!(1, j); end
-        if !mask[W, j] && !ext[W, j]; bfs!(W, j); end
+        (!mask[1, j] && !ext[1, j]) && _flood_fill_false_4!(ext, mask, queue, 1, j)
+        (!mask[W, j] && !ext[W, j]) && _flood_fill_false_4!(ext, mask, queue, W, j)
     end
     return ext
 end
@@ -100,26 +107,7 @@ function count_holes_4(mask::AbstractMatrix{Bool})::Int
     @inbounds for j in 2:(H - 1), i in 2:(W - 1)
         if !mask[i, j] && !visited[i, j]
             n_holes += 1
-            visited[i, j] = true
-            empty!(queue)
-            push!(queue, (i, j))
-            head = 1
-            while head <= length(queue)
-                ci, cj = queue[head]
-                head += 1
-                if ci > 1 && !mask[ci - 1, cj] && !visited[ci - 1, cj]
-                    visited[ci - 1, cj] = true; push!(queue, (ci - 1, cj))
-                end
-                if ci < W && !mask[ci + 1, cj] && !visited[ci + 1, cj]
-                    visited[ci + 1, cj] = true; push!(queue, (ci + 1, cj))
-                end
-                if cj > 1 && !mask[ci, cj - 1] && !visited[ci, cj - 1]
-                    visited[ci, cj - 1] = true; push!(queue, (ci, cj - 1))
-                end
-                if cj < H && !mask[ci, cj + 1] && !visited[ci, cj + 1]
-                    visited[ci, cj + 1] = true; push!(queue, (ci, cj + 1))
-                end
-            end
+            _flood_fill_false_4!(visited, mask, queue, i, j)
         end
     end
     return n_holes
@@ -165,14 +153,14 @@ function front_radius_profile(
         ct, st = cos(θ), sin(θ)
 
         rmax = max_diag
-        if ct > 1e-12
+        if ct > RAY_DIR_EPS
             rmax = min(rmax, (W - cx) / ct)
-        elseif ct < -1e-12
+        elseif ct < -RAY_DIR_EPS
             rmax = min(rmax, (1.0 - cx) / ct)
         end
-        if st > 1e-12
+        if st > RAY_DIR_EPS
             rmax = min(rmax, (H - cy) / st)
-        elseif st < -1e-12
+        elseif st < -RAY_DIR_EPS
             rmax = min(rmax, (1.0 - cy) / st)
         end
 
@@ -257,6 +245,74 @@ function _rim_cells(body::AbstractMatrix{Bool})::Vector{Tuple{Int,Int}}
     return rim
 end
 
+function _thick_graph_stats(net::FVNetwork, is_thick::BitVector)
+    parent = Dict{Int,Int}()
+    n_veins = 0
+    @inbounds for e in eachindex(is_thick)
+        if is_thick[e]
+            n_veins += 1
+            u, v = net.edges[e]
+            haskey(parent, u) || (parent[u] = u)
+            haskey(parent, v) || (parent[v] = v)
+            ru = _uf_find!(parent, u)
+            rv = _uf_find!(parent, v)
+            ru != rv && (parent[ru] = rv)
+        end
+    end
+    n_verts = length(parent)
+    n_comp = 0
+    for k in keys(parent)
+        _uf_find!(parent, k) == k && (n_comp += 1)
+    end
+    cycle_rank = n_veins == 0 ? 0 : (n_veins - n_verts + n_comp)
+    return (n_veins = n_veins, cycle_rank = cycle_rank, has_inoc = haskey(parent, net.inoc_node))
+end
+
+function _thick_trunk_to_rim(net::FVNetwork, is_thick::BitVector, body::AbstractMatrix{Bool})
+    inoc = net.inoc_node
+    rim = _rim_cells(body)
+    isempty(rim) && return (reaches_rim = false, trunk_length = 0.0, tip_to_rim = Inf)
+
+    dist = fill(Inf, length(net.xs))
+    dist[inoc] = 0.0
+    heap_d = Float64[0.0]
+    heap_u = Int[inoc]
+    reached = Int[]
+
+    @inbounds while !isempty(heap_d)
+        d, u = _heap_pop!(heap_d, heap_u)
+        d > dist[u] && continue
+        u != inoc && push!(reached, u)
+        for (v, e) in net.adj[u]
+            is_thick[e] || continue
+            nd = d + net.L[e]
+            if nd < dist[v]
+                dist[v] = nd
+                _heap_push!(heap_d, heap_u, nd, v)
+            end
+        end
+    end
+    isempty(reached) && return (reaches_rim = false, trunk_length = 0.0, tip_to_rim = Inf)
+
+    best_rim_d2 = Inf
+    best_u = reached[1]
+    @inbounds for u in reached
+        ux, uy = net.xs[u], net.ys[u]
+        d2_min = Inf
+        for (ri, rj) in rim
+            dx, dy = Float64(ri) - ux, Float64(rj) - uy
+            d2 = dx * dx + dy * dy
+            d2 < d2_min && (d2_min = d2)
+        end
+        if d2_min < best_rim_d2 || (d2_min == best_rim_d2 && dist[u] < dist[best_u])
+            best_rim_d2 = d2_min
+            best_u = u
+        end
+    end
+    tip_to_rim = sqrt(best_rim_d2)
+    return (reaches_rim = tip_to_rim <= RIM_TOLERANCE_CELLS, trunk_length = dist[best_u], tip_to_rim = tip_to_rim)
+end
+
 """
     vein_graph_metrics(net, D, active; thr = 1.0, body = nothing)
         -> (n_veins, cycle_rank, reaches_rim, trunk_length, tip_to_rim)
@@ -283,153 +339,24 @@ function vein_graph_metrics(
     length(active) == n_edges || throw(ArgumentError("length(active)=$(length(active)) must match n_edges=$n_edges"))
 
     thr_f = Float64(thr)
-    parent = Dict{Int,Int}()
-    n_veins = 0
-    is_thick = falses(n_edges)
+    is_thick = BitVector(active[e] && Float64(D[e]) > thr_f for e in 1:n_edges)
+    gs = _thick_graph_stats(net, is_thick)
 
-    @inbounds for e in 1:n_edges
-        if active[e] && Float64(D[e]) > thr_f
-            is_thick[e] = true
-            n_veins += 1
-            u, v = net.edges[e]
-            haskey(parent, u) || (parent[u] = u)
-            haskey(parent, v) || (parent[v] = v)
-            ru = _uf_find!(parent, u)
-            rv = _uf_find!(parent, v)
-            ru != rv && (parent[ru] = rv)
-        end
-    end
-
-    n_verts = length(parent)
-    n_comp = 0
-    for k in keys(parent)
-        _uf_find!(parent, k) == k && (n_comp += 1)
-    end
-    cycle_rank = n_veins == 0 ? 0 : (n_veins - n_verts + n_comp)
-
-    if body === nothing
-        return (
-            n_veins      = n_veins,
-            cycle_rank   = cycle_rank,
-            reaches_rim  = nothing,
-            trunk_length = nothing,
-            tip_to_rim   = nothing,
-        )
-    end
-
-    inoc = net.inoc_node
-    n_nodes = length(net.xs)
-    rim = _rim_cells(body)
-    if n_veins == 0 || !haskey(parent, inoc) || isempty(rim)
-        return (
-            n_veins      = n_veins,
-            cycle_rank   = cycle_rank,
-            reaches_rim  = false,
-            trunk_length = 0.0,
-            tip_to_rim   = Inf,
-        )
-    end
-
-    # Shortest geometric path along thick-vein edges from inoc_node
-    dist = fill(Inf, n_nodes)
-    dist[inoc] = 0.0
-    heap_d = Float64[0.0]
-    heap_u = Int[inoc]
-    reached = Int[]
-
-    @inbounds while !isempty(heap_d)
-        d, u = _heap_pop!(heap_d, heap_u)
-        d > dist[u] && continue
-        u != inoc && push!(reached, u)
-        for (v, e) in net.adj[u]
-            is_thick[e] || continue
-            nd = d + net.L[e]
-            if nd < dist[v]
-                dist[v] = nd
-                _heap_push!(heap_d, heap_u, nd, v)
-            end
-        end
-    end
-
-    if isempty(reached)
-        return (
-            n_veins      = n_veins,
-            cycle_rank   = cycle_rank,
-            reaches_rim  = false,
-            trunk_length = 0.0,
-            tip_to_rim   = Inf,
-        )
-    end
-
-    best_rim_d2 = Inf
-    best_u = reached[1]
-    @inbounds for u in reached
-        ux, uy = net.xs[u], net.ys[u]
-        d2_min = Inf
-        for (ri, rj) in rim
-            dx = Float64(ri) - ux
-            dy = Float64(rj) - uy
-            d2 = dx * dx + dy * dy
-            d2 < d2_min && (d2_min = d2)
-        end
-        if d2_min < best_rim_d2 || (d2_min == best_rim_d2 && dist[u] < dist[best_u])
-            best_rim_d2 = d2_min
-            best_u = u
-        end
-    end
-
-    tip_to_rim = sqrt(best_rim_d2)
-    reaches_rim = tip_to_rim <= RIM_TOLERANCE_CELLS
-    return (
-        n_veins      = n_veins,
-        cycle_rank   = cycle_rank,
-        reaches_rim  = reaches_rim,
-        trunk_length = dist[best_u],
-        tip_to_rim   = tip_to_rim,
+    body === nothing && return (
+        n_veins = gs.n_veins, cycle_rank = gs.cycle_rank,
+        reaches_rim = nothing, trunk_length = nothing, tip_to_rim = nothing,
     )
-end
-
-# Max-heap helpers for widest-path bottleneck Dijkstra
-@inline function _maxheap_push!(keys::Vector{Float64}, vals::Vector{Int}, k::Float64, v::Int)
-    push!(keys, k)
-    push!(vals, v)
-    i = length(keys)
-    @inbounds while i > 1
-        p = i >> 1
-        if keys[i] > keys[p]
-            keys[i], keys[p] = keys[p], keys[i]
-            vals[i], vals[p] = vals[p], vals[i]
-            i = p
-        else
-            break
-        end
+    if gs.n_veins == 0 || !gs.has_inoc
+        return (
+            n_veins = gs.n_veins, cycle_rank = gs.cycle_rank,
+            reaches_rim = false, trunk_length = 0.0, tip_to_rim = Inf,
+        )
     end
-end
-
-@inline function _maxheap_pop!(keys::Vector{Float64}, vals::Vector{Int})::Tuple{Float64,Int}
-    @inbounds begin
-        rk, rv = keys[1], vals[1]
-        lk, lv = pop!(keys), pop!(vals)
-        n = length(keys)
-        if n > 0
-            keys[1], vals[1] = lk, lv
-            i = 1
-            while true
-                l = i << 1
-                l > n && break
-                r = l + 1
-                s = (r <= n && keys[r] > keys[l]) ? r : l
-                if keys[s] > keys[i]
-                    keys[i], keys[s] = keys[s], keys[i]
-                    vals[i], vals[s] = vals[s], vals[i]
-                    i = s
-                else
-                    break
-                end
-            end
-        end
-        return (rk, rv)
-    end
+    tr = _thick_trunk_to_rim(net, is_thick, body)
+    return (
+        n_veins = gs.n_veins, cycle_rank = gs.cycle_rank,
+        reaches_rim = tr.reaches_rim, trunk_length = tr.trunk_length, tip_to_rim = tr.tip_to_rim,
+    )
 end
 
 """
@@ -458,21 +385,18 @@ function main_vein_path(
     n_edges = length(net.edges)
     length(D) == n_edges      || throw(ArgumentError("length(D)=$(length(D)) must match n_edges=$n_edges"))
     length(active) == n_edges || throw(ArgumentError("length(active)=$(length(active)) must match n_edges=$n_edges"))
-    s = Int(from)
-    t = Int(to)
+    s, t = Int(from), Int(to)
     (1 <= s <= n_nodes && 1 <= t <= n_nodes) ||
         throw(ArgumentError("from=$s and to=$t must lie in 1:$n_nodes"))
-
     s == t && return (nodes = [s], bottleneck = Inf, length = 0.0)
 
-    # Pass 1: find maximum bottleneck conductivity W_opt
+    # Pass 1: maximum bottleneck conductivity W_opt
     width = fill(0.0, n_nodes)
     width[s] = Inf
     mh_w = Float64[Inf]
     mh_u = Int[s]
-
     @inbounds while !isempty(mh_w)
-        w, u = _maxheap_pop!(mh_w, mh_u)
+        w, u = _heap_pop!(_max_key_less, mh_w, mh_u)
         w < width[u] && continue
         u == t && break
         for (v, e) in net.adj[u]
@@ -482,7 +406,7 @@ function main_vein_path(
             nw = min(w, de)
             if nw > width[v]
                 width[v] = nw
-                _maxheap_push!(mh_w, mh_u, nw, v)
+                _heap_push!(_max_key_less, mh_w, mh_u, nw, v)
             end
         end
     end
@@ -496,7 +420,6 @@ function main_vein_path(
     dist[s] = 0.0
     heap_d = Float64[0.0]
     heap_u = Int[s]
-
     @inbounds while !isempty(heap_d)
         d, u = _heap_pop!(heap_d, heap_u)
         d > dist[u] && continue
@@ -511,7 +434,6 @@ function main_vein_path(
             end
         end
     end
-
     isfinite(dist[t]) || return (nodes = Int[], bottleneck = 0.0, length = Inf)
 
     path = Int[]
@@ -526,6 +448,47 @@ function main_vein_path(
 end
 
 # ── Hydraulic least-resistance path & relative thick-vein metrics (M15) ──────
+
+function _least_resistance_dijkstra(
+    net::FVNetwork,
+    D::AbstractVector{<:Real},
+    active::AbstractVector{Bool},
+    s::Int;
+    target::Int = 0,
+)
+    n_nodes   = length(net.xs)
+    res       = fill(Inf, n_nodes)
+    geo       = fill(Inf, n_nodes)
+    prev_node = zeros(Int, n_nodes)
+    prev_edge = zeros(Int, n_nodes)
+    res[s]    = 0.0
+    geo[s]    = 0.0
+    heap_r    = Float64[0.0]
+    heap_u    = Int[s]
+
+    @inbounds while !isempty(heap_r)
+        r, u = _heap_pop!(heap_r, heap_u)
+        r > res[u] && continue
+        u == target && break
+        gu = geo[u]
+        for (v, e) in net.adj[u]
+            active[e] || continue
+            de = Float64(D[e])
+            (de > 0.0 && isfinite(de)) || continue
+            le = net.L[e]
+            nr = r + le / de
+            ng = gu + le
+            if nr < res[v] || (nr == res[v] && ng < geo[v])
+                res[v]       = nr
+                geo[v]       = ng
+                prev_node[v] = u
+                prev_edge[v] = e
+                _heap_push!(heap_r, heap_u, nr, v)
+            end
+        end
+    end
+    return (res, geo, prev_node, prev_edge)
+end
 
 """
     least_resistance_path(net, D, active, from, to)
@@ -548,42 +511,12 @@ function least_resistance_path(
     n_edges = length(net.edges)
     length(D) == n_edges      || throw(ArgumentError("length(D)=$(length(D)) must match n_edges=$n_edges"))
     length(active) == n_edges || throw(ArgumentError("length(active)=$(length(active)) must match n_edges=$n_edges"))
-    s = Int(from)
-    t = Int(to)
+    s, t = Int(from), Int(to)
     (1 <= s <= n_nodes && 1 <= t <= n_nodes) ||
         throw(ArgumentError("from=$s and to=$t must lie in 1:$n_nodes"))
-
     s == t && return (nodes = [s], resistance = 0.0, length = 0.0)
 
-    res  = fill(Inf, n_nodes)
-    geo  = fill(Inf, n_nodes)
-    prev = zeros(Int, n_nodes)
-    res[s] = 0.0
-    geo[s] = 0.0
-    heap_r = Float64[0.0]
-    heap_u = Int[s]
-
-    @inbounds while !isempty(heap_r)
-        r, u = _heap_pop!(heap_r, heap_u)
-        r > res[u] && continue
-        u == t && break
-        gu = geo[u]
-        for (v, e) in net.adj[u]
-            active[e] || continue
-            de = Float64(D[e])
-            (de > 0.0 && isfinite(de)) || continue
-            le = net.L[e]
-            nr = r + le / de
-            ng = gu + le
-            if nr < res[v] || (nr == res[v] && ng < geo[v])
-                res[v]  = nr
-                geo[v]  = ng
-                prev[v] = u
-                _heap_push!(heap_r, heap_u, nr, v)
-            end
-        end
-    end
-
+    res, geo, prev_node, _ = _least_resistance_dijkstra(net, D, active, s; target = t)
     isfinite(res[t]) || return (nodes = Int[], resistance = Inf, length = Inf)
 
     path = Int[]
@@ -591,7 +524,7 @@ function least_resistance_path(
     while cur != 0
         push!(path, cur)
         cur == s && break
-        cur = prev[cur]
+        cur = prev_node[cur]
     end
     reverse!(path)
     return (nodes = path, resistance = res[t], length = geo[t])
@@ -615,16 +548,7 @@ function thick_mask(
     (isfinite(rel_f) && rel_f >= 0.0) ||
         throw(ArgumentError("rel must be finite and non-negative; got $rel"))
 
-    d_max = 0.0
-    @inbounds for e in 1:n_edges
-        if active[e]
-            de = Float64(D[e])
-            if isfinite(de) && de > d_max
-                d_max = de
-            end
-        end
-    end
-
+    d_max = _max_active_D(D, active)
     mask = falses(n_edges)
     d_max <= 0.0 && return mask
 
@@ -632,9 +556,7 @@ function thick_mask(
     @inbounds for e in 1:n_edges
         if active[e]
             de = Float64(D[e])
-            if isfinite(de) && de >= thr
-                mask[e] = true
-            end
+            (isfinite(de) && de >= thr) && (mask[e] = true)
         end
     end
     return mask
@@ -673,45 +595,13 @@ function trunk_reach(
     is_thick = thick_mask(D, active; rel = rel)
     isempty(frontier) && return (gap = Inf, frontier_node = 0, path = Int[], last_thick_node = 0)
 
-    # Single-source least-resistance Dijkstra from inoc
-    res       = fill(Inf, n_nodes)
-    geo       = fill(Inf, n_nodes)
-    prev_node = zeros(Int, n_nodes)
-    prev_edge = zeros(Int, n_nodes)
-    res[s] = 0.0
-    geo[s] = 0.0
-    heap_r = Float64[0.0]
-    heap_u = Int[s]
+    res, _, prev_node, prev_edge = _least_resistance_dijkstra(net, D, active, s)
 
-    @inbounds while !isempty(heap_r)
-        r, u = _heap_pop!(heap_r, heap_u)
-        r > res[u] && continue
-        gu = geo[u]
-        for (v, e) in net.adj[u]
-            active[e] || continue
-            de = Float64(D[e])
-            (de > 0.0 && isfinite(de)) || continue
-            le = net.L[e]
-            nr = r + le / de
-            ng = gu + le
-            if nr < res[v] || (nr == res[v] && ng < geo[v])
-                res[v]       = nr
-                geo[v]       = ng
-                prev_node[v] = u
-                prev_edge[v] = e
-                _heap_push!(heap_r, heap_u, nr, v)
-            end
-        end
-    end
-
-    best_gap  = Inf
-    best_res  = Inf
-    best_f    = 0
-    best_tip  = 0
+    best_gap, best_res, best_f, best_tip = Inf, Inf, 0, 0
     best_path = Int[]
-
     p_nodes = Int[]
     p_edges = Int[]
+
     @inbounds for f_raw in frontier
         f = Int(f_raw)
         (1 <= f <= n_nodes && f != s && isfinite(res[f])) || continue
@@ -742,10 +632,7 @@ function trunk_reach(
         rf  = res[f]
         if gap < best_gap ||
            (gap == best_gap && (rf < best_res || (rf == best_res && f < best_f)))
-            best_gap  = gap
-            best_res  = rf
-            best_f    = f
-            best_tip  = last_thick
+            best_gap, best_res, best_f, best_tip = gap, rf, f, last_thick
             best_path = copy(p_nodes)
         end
     end
@@ -761,11 +648,8 @@ function trunk_reach(
     inoc::Integer;
     rel::Real = DEFAULT_THICK_REL,
 )
-    frontier = frontier_nodes(net, body, active)
-    return trunk_reach(net, D, active, body, frontier, inoc; rel = rel)
+    return trunk_reach(net, D, active, body, frontier_nodes(net, body, active), inoc; rel = rel)
 end
-
-export least_resistance_path, thick_mask, trunk_reach
 
 # ── Recorder and output serialisation ────────────────────────────────────────
 
