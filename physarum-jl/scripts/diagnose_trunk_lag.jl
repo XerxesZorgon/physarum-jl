@@ -14,7 +14,7 @@
 # results/frontvein_fidelity/trunk_lag/). Leaves report.* and report_v2.* untouched.
 #
 # Usage:
-#   julia --project scripts/diagnose_trunk_lag.jl [--seeds N] [--out DIR]
+#   julia --project scripts/diagnose_trunk_lag.jl [--seeds N] [--vein-decay R] [--out DIR]
 
 include(joinpath(@__DIR__, "cli_common.jl"))
 include(joinpath(PROJECT_ROOT, "src", "FrontVein", "FrontVein.jl"))
@@ -29,6 +29,7 @@ include(joinpath(@__DIR__, "frontvein_common.jl"))
 const DEFAULT_N_SEEDS               = 8
 const DEFAULT_OUT_DIR               = joinpath("results", "frontvein_fidelity", "trunk_lag")
 const DEFAULT_FILL                  = 308.0
+const DEFAULT_VEIN_DECAY            = FrontVeinParams().r
 const FRAME_EVERY                   = 2.0
 const R_MID                         = 80.0
 const R_STOP                        = 100.0
@@ -71,17 +72,28 @@ const H3B_SPEED_TOL_FRAC            = 0.05
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
 function print_usage()
-    println("Usage: julia --project scripts/diagnose_trunk_lag.jl [--seeds N] [--out DIR]")
+    println("Usage: julia --project scripts/diagnose_trunk_lag.jl [--seeds N] [--vein-decay R] [--out DIR]")
+end
+
+function parse_pos_float(raw::AbstractString, flag::AbstractString, usage::Function)::Float64
+    val = tryparse(Float64, raw)
+    (val === nothing || !isfinite(val) || val <= 0.0) &&
+        cli_error("$flag must be a positive finite number; got $raw.", usage)
+    return val
 end
 
 function parse_args(args::Vector{String})
     n_seeds = DEFAULT_N_SEEDS
+    vein_decay = DEFAULT_VEIN_DECAY
     out_dir = DEFAULT_OUT_DIR
     i = 1
     while i <= length(args)
         arg = args[i]
         if arg == "--seeds"
             n_seeds = parse_pos_int(require_flag_val(args, i, "--seeds", print_usage), "--seeds", print_usage)
+            i += 2
+        elseif arg == "--vein-decay"
+            vein_decay = parse_pos_float(require_flag_val(args, i, "--vein-decay", print_usage), "--vein-decay", print_usage)
             i += 2
         elseif arg == "--out"
             out_dir = require_flag_val(args, i, "--out", print_usage)
@@ -93,7 +105,7 @@ function parse_args(args::Vector{String})
             cli_error("unknown argument '$arg'.", print_usage)
         end
     end
-    return (n_seeds = n_seeds, out_dir = resolve_project_path(out_dir))
+    return (n_seeds = n_seeds, vein_decay = vein_decay, out_dir = resolve_project_path(out_dir))
 end
 
 # ── Statistical & formatting helpers ─────────────────────────────────────────
@@ -874,6 +886,7 @@ end
 function write_markdown_report(
     md_path::String,
     n_seeds::Int,
+    vein_decay::Float64,
     wall_s::Float64,
     flux_runs,
     unif_runs,
@@ -890,7 +903,8 @@ function write_markdown_report(
     open(md_path, "w") do io
         println(io, "# FrontVein Trunk-Lag Diagnostic Report (D2, Task 082)")
         println(io)
-        println(io, "- **Layout:** centre (`300 × 300`, default `FrontVeinParams`, stop at `r̄ ≥ $(R_STOP)`)")
+        r_note = vein_decay == DEFAULT_VEIN_DECAY ? "" : ", `r = $(vein_decay)`"
+        println(io, "- **Layout:** centre (`300 × 300`, default `FrontVeinParams`$(r_note), stop at `r̄ ≥ $(R_STOP)`)")
         println(io, "- **Seeds:** 1–$n_seeds (`$(3 * n_seeds)` total runs: `flux`, `uniform`, `uniform_matched`)")
         println(io, "- **Wall-clock time:** $(round(wall_s; digits = 1)) s")
         println(io, "- **Baseline F8 middle-half speeds (to `r̄ = 100`):** flux = `$(fmt_f(v_fx_m)) ± $(fmt_f(v_fx_s))`, uniform = `$(fmt_f(v_un_m)) ± $(fmt_f(v_un_s))` cells/tu")
@@ -1043,6 +1057,7 @@ end
 function write_json_report(
     json_path::String,
     n_seeds::Int,
+    vein_decay::Float64,
     wall_s::Float64,
     flux_runs,
     unif_runs,
@@ -1052,6 +1067,7 @@ function write_json_report(
     payload = Dict{String,Any}(
         "meta" => Dict(
             "n_seeds"      => n_seeds,
+            "vein_decay"   => vein_decay,
             "wall_clock_s" => wall_s,
             "layout"       => "centre",
             "r_mid"        => R_MID,
@@ -1205,26 +1221,27 @@ end
 function main()
     cfg = parse_args(ARGS)
     n_seeds = cfg.n_seeds
+    vein_decay = cfg.vein_decay
     out_dir = cfg.out_dir
     mkpath(out_dir)
 
     t_start = time()
-    println("FrontVein trunk-lag diagnostic (D2): seeds = 1:$n_seeds, out = $out_dir")
+    println("FrontVein trunk-lag diagnostic (D2): seeds = 1:$n_seeds, r = $vein_decay, out = $out_dir")
 
     lay_centre = layout_centre()
 
     flux_runs = Any[]
     unif_runs = Any[]
     for k in 1:n_seeds
-        println("  Seed $k/$n_seeds: flux (fill=$DEFAULT_FILL) ...")
+        println("  Seed $k/$n_seeds: flux (fill=$DEFAULT_FILL, r=$vein_decay) ...")
         push!(flux_runs, run_case_to_r100(
-            FrontVeinParams(seed = k, mode = :flux, fill = DEFAULT_FILL, stop = :wall),
+            FrontVeinParams(seed = k, mode = :flux, fill = DEFAULT_FILL, r = vein_decay, stop = :wall),
             lay_centre,
         ))
 
-        println("  Seed $k/$n_seeds: uniform (fill=$DEFAULT_FILL) ...")
+        println("  Seed $k/$n_seeds: uniform (fill=$DEFAULT_FILL, r=$vein_decay) ...")
         push!(unif_runs, run_case_to_r100(
-            FrontVeinParams(seed = k, mode = :uniform, fill = DEFAULT_FILL, stop = :wall),
+            FrontVeinParams(seed = k, mode = :uniform, fill = DEFAULT_FILL, r = vein_decay, stop = :wall),
             lay_centre,
         ))
     end
@@ -1236,9 +1253,9 @@ function main()
 
     matched_runs = Any[]
     for k in 1:n_seeds
-        println("  Seed $k/$n_seeds: uniform_matched (fill=$(fmt_f(matched_fill; digits = 4))) ...")
+        println("  Seed $k/$n_seeds: uniform_matched (fill=$(fmt_f(matched_fill; digits = 4)), r=$vein_decay) ...")
         push!(matched_runs, run_case_to_r100(
-            FrontVeinParams(seed = k, mode = :uniform, fill = matched_fill, stop = :wall),
+            FrontVeinParams(seed = k, mode = :uniform, fill = matched_fill, r = vein_decay, stop = :wall),
             lay_centre,
         ))
     end
@@ -1254,11 +1271,11 @@ function main()
 
     md_path   = joinpath(out_dir, "trunk_lag.md")
     json_path = joinpath(out_dir, "trunk_lag.json")
-    write_markdown_report(md_path, n_seeds, wall_s, flux_runs, unif_runs, matched_runs, h1, h1b, h2, h3a, h3b)
-    write_json_report(json_path, n_seeds, wall_s, flux_runs, unif_runs, matched_runs, h1, h1b, h2, h3a, h3b)
+    write_markdown_report(md_path, n_seeds, vein_decay, wall_s, flux_runs, unif_runs, matched_runs, h1, h1b, h2, h3a, h3b)
+    write_json_report(json_path, n_seeds, vein_decay, wall_s, flux_runs, unif_runs, matched_runs, h1, h1b, h2, h3a, h3b)
 
     println()
-    println("=== FrontVein Trunk-Lag Diagnostic Verdicts (seeds 1:$n_seeds, $(round(wall_s; digits = 1)) s) ===")
+    println("=== FrontVein Trunk-Lag Diagnostic Verdicts (seeds 1:$n_seeds, r=$vein_decay, $(round(wall_s; digits = 1)) s) ===")
     println("  Matched fill: $(fmt_f(matched_fill; digits = 4)) (v_flux=$(fmt_f(v_flux)), v_unif=$(fmt_f(v_unif)), v_matched=$(fmt_f(v_matched)))")
     println("  H1  (rim spreading):         $(h1.verdict)")
     println("  H1b (truncated / artefact):  $(h1b.verdict) (artefact_flag=$(h1b.artefact_flag))")
