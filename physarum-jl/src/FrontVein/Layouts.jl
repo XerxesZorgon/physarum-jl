@@ -20,6 +20,11 @@ const SNELL_Y_INOC        = 50.0
 const SNELL_Y_TARGET      = 250.0
 const SNELL_Y_BOUNDARY    = 150.0
 const SNELL_ALLOWED_SIDES = (:A, :B, :C)
+const SNELL_DEFAULT_K     = 2.0
+const SNELL_DEFAULT_W     = 4.0
+const SNELL_DEFAULT_X0    = 80
+const SNELL_DEFAULT_DELTA = 140
+const SNELL_DEFAULT_FILL1 = 308.0
 
 const STEP_AXIAL          = 1.0
 const STEP_DIAG           = sqrt(2.0)
@@ -202,12 +207,12 @@ Throws `ArgumentError` if `k <= 0`, `w < 0`, `fill1 <= 0`, `side ∉ (:A, :B, :C
 non-finite parameters, non-positive `(W, H)`, or if inoculum or target lies outside the arena.
 """
 function snell_layout(;
-    k::Real = 2.0,
-    w::Real = 4.0,
+    k::Real = SNELL_DEFAULT_K,
+    w::Real = SNELL_DEFAULT_W,
     side::Symbol = :A,
-    x0::Real = 80,
-    Δ::Real = 140,
-    fill1::Real = 308.0,
+    x0::Real = SNELL_DEFAULT_X0,
+    Δ::Real = SNELL_DEFAULT_DELTA,
+    fill1::Real = SNELL_DEFAULT_FILL1,
     W::Integer = DEFAULT_W,
     H::Integer = DEFAULT_H,
 )::Tuple{FVLayout,Matrix{Float64}}
@@ -259,7 +264,9 @@ function snell_layout(;
     return (layout, fill_field)
 end
 
-const LIGHT_ALLOWED_SIDES = (:A, :B)
+const LIGHT_ALLOWED_SIDES  = (:A, :B)
+const LIGHT_DEFAULT_W      = 4.0
+const LIGHT_DEFAULT_R_DARK = 0.15
 
 """
     light_field(ρ, side; w = 4.0, r_dark = 0.15, W = 300, H = 300, yb = 150.0) -> Matrix{Float64}
@@ -278,8 +285,8 @@ finite, and `side ∈ (:A, :B)`.
 function light_field(
     ρ::Real,
     side::Symbol;
-    w::Real = 4.0,
-    r_dark::Real = 0.15,
+    w::Real = LIGHT_DEFAULT_W,
+    r_dark::Real = LIGHT_DEFAULT_R_DARK,
     W::Integer = DEFAULT_W,
     H::Integer = DEFAULT_H,
     yb::Real = SNELL_Y_BOUNDARY,
