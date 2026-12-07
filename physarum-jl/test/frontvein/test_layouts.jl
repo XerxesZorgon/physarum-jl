@@ -238,4 +238,49 @@ end
         @test_throws ArgumentError snell_layout(W = 0)
         @test_throws ArgumentError snell_layout(H = 0)
     end
+
+    @testset "light_field (ADR-014)" begin
+        # Size and profile for ρ = 2, side :B (upper half lit)
+        fB = light_field(2.0, :B)
+        @test size(fB) == (300, 300)
+        @test fB[1, 50]    ≈ 0.15  atol = 1e-12
+        @test fB[150, 50]  ≈ 0.15  atol = 1e-12
+        @test fB[1, 250]   ≈ 0.30  atol = 1e-12
+        @test fB[150, 250] ≈ 0.30  atol = 1e-12
+        @test fB[1, 150]   ≈ 0.225 atol = 1e-12
+        @test fB[300, 150] ≈ 0.225 atol = 1e-12
+
+        # Side :A mirrors :B (lower half lit)
+        fA = light_field(2.0, :A)
+        @test size(fA) == (300, 300)
+        @test fA[1, 50]    ≈ 0.30  atol = 1e-12
+        @test fA[150, 250] ≈ 0.15  atol = 1e-12
+        @test fA[150, 150] ≈ 0.225 atol = 1e-12
+
+        # ρ = 1 gives exactly 0.15 everywhere
+        f1A = light_field(1.0, :A)
+        f1B = light_field(1.0, :B)
+        @test all(==(0.15), f1A)
+        @test all(==(0.15), f1B)
+
+        # Scalar equivalence with T092 on default snell_layout(side = :C) network
+        lay_c, _ = snell_layout(side = :C)
+        p_scalar = FrontVeinParams(r = 0.15)
+        p_field  = FrontVeinParams(r = light_field(1.0, :A))
+        net_c = build_network(p_scalar, lay_c)
+        @test edge_decay_rates(net_c, p_field) == edge_decay_rates(net_c, p_scalar)
+
+        # Bad inputs throw ArgumentError
+        @test_throws ArgumentError light_field(0.0, :A)
+        @test_throws ArgumentError light_field(-1.0, :A)
+        @test_throws ArgumentError light_field(NaN, :A)
+        @test_throws ArgumentError light_field(Inf, :A)
+        @test_throws ArgumentError light_field(2.0, :C)
+        @test_throws ArgumentError light_field(2.0, :A; w = 0.0)
+        @test_throws ArgumentError light_field(2.0, :A; w = -1.0)
+        @test_throws ArgumentError light_field(2.0, :A; r_dark = 0.0)
+        @test_throws ArgumentError light_field(2.0, :A; r_dark = -0.1)
+        @test_throws ArgumentError light_field(2.0, :A; W = 0)
+        @test_throws ArgumentError light_field(2.0, :A; H = 0)
+    end
 end

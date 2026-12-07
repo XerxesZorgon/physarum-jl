@@ -1,4 +1,4 @@
-using Test
+using Test, Random
 isdefined(Main, :FrontVein) || include(joinpath(@__DIR__, "..", "..", "src", "FrontVein", "FrontVein.jl"))
 using .FrontVein
 
@@ -108,5 +108,63 @@ using .FrontVein
         @test n3 == 1
         @test active == BitVector([true, true, false])
         @test D == [3.5, 0.25, 0.0]
+    end
+
+    @testset "Per-edge decay rates and 5-arg adapt! (ADR-014)" begin
+        p = FrontVeinParams(D0 = 0.1, dt = 0.1, μ = 1.3, a_d = 0.01)
+
+        # Two-rate adapt against independently computed hand values
+        D = fill(0.1, 4)
+        q = [0.0, 0.0, 2.0, 2.0]
+        active = trues(4)
+        r_edge = [0.1, 0.3, 0.1, 0.3]
+        adapt!(D, q, active, p, r_edge)
+        expected = [0.099, 0.097, 0.3393117141814662, 0.3373117141814662]
+        for k in 1:4
+            @test D[k] ≈ expected[k] atol = 1e-12
+        end
+
+        # Length mismatch guard on r_edge
+        @test_throws ArgumentError adapt!(copy(D), q, active, p, [0.1, 0.3])
+
+        # Scalar equivalence: 4-arg scalar call vs 5-arg call with fill(0.15, n) is bit-identical
+        rng = Xoshiro(42)
+        n = 200
+        D_init = 0.05 .+ 2.0 .* rand(rng, n)
+        q_rand = 4.0 .* (rand(rng, n) .- 0.5)
+        act_rand = trues(n)
+        D4 = copy(D_init)
+        D5 = copy(D_init)
+        adapt!(D4, q_rand, act_rand, p)
+        adapt!(D5, q_rand, act_rand, p, fill(0.15, n))
+        @test D4 == D5
+
+        # Field guard: 4-arg adapt! throws ArgumentError when p.r is a spatial field
+        p_field = FrontVeinParams(W = 10, H = 10, r = fill(0.15, 10, 10))
+        @test_throws ArgumentError adapt!(copy(D), q, active, p_field)
+
+        # Edge rates on a real network: snell_layout(side = :C) with sharp step at j = 150
+        lay_c, _ = snell_layout(side = :C)
+        r_step = fill(0.15, 300, 300)
+        r_step[:, 151:300] .= 0.30
+        p_step = FrontVeinParams(r = r_step)
+        net = build_network(p_step, lay_c)
+        rates = edge_decay_rates(net, p_step)
+        @test length(rates) == length(net.edges)
+
+        lo_edges = Int[]
+        hi_edges = Int[]
+        for (e, (u, v)) in enumerate(net.edges)
+            yu, yv = net.ys[u], net.ys[v]
+            if yu < 140.0 && yv < 140.0
+                push!(lo_edges, e)
+            elseif yu > 160.0 && yv > 160.0
+                push!(hi_edges, e)
+            end
+        end
+        @test !isempty(lo_edges)
+        @test !isempty(hi_edges)
+        @test all(e -> rates[e] == 0.15, lo_edges)
+        @test all(e -> rates[e] == 0.30, hi_edges)
     end
 end

@@ -1027,3 +1027,58 @@ function snell_residual(
     (isnan(s) || abs(s) > 1.0) && return NaN
     return Float64(θ2) - asind(s)
 end
+
+# ── Risk-optimal crossing and path observables (ADR-014, M17) ────────────────
+
+"""
+    risk_crossing(P, T, yb, n1, n2) -> Float64
+
+Return the `x`-coordinate on the horizontal boundary `y = yb` at which the path from `P`
+(on the `n1` side) to `T` (on the `n2` side) minimises `n1 * |P - X| + n2 * |X - T|` for
+`X = (x, yb)`. Equivalent to `fermat_crossing(P, T, yb, 1 / n1, 1 / n2)`.
+"""
+function risk_crossing(
+    P::NTuple{2,<:Real},
+    T::NTuple{2,<:Real},
+    yb::Real,
+    n1::Real,
+    n2::Real,
+)::Float64
+    n1_f = Float64(n1)
+    n2_f = Float64(n2)
+    (isfinite(n1_f) && n1_f > 0.0) ||
+        throw(ArgumentError("n1 must be finite and positive; got $n1"))
+    (isfinite(n2_f) && n2_f > 0.0) ||
+        throw(ArgumentError("n2 must be finite and positive; got $n2"))
+    return fermat_crossing(P, T, yb, 1.0 / n1_f, 1.0 / n2_f)
+end
+
+"""
+    risk_optimal_path(net, r_edge, active, src, dst)
+        -> (nodes::Vector{Int}, resistance::Float64, length::Float64)
+
+Find the active path from `src` to `dst` minimising the risk-weighted path cost
+`Σ r_edge[e] * net.L[e]`. Implemented via `least_resistance_path(net, 1.0 ./ r_edge, active, src, dst)`
+because `least_resistance_path` minimises `Σ net.L[e] / D[e]`, which equals `Σ r_edge[e] * net.L[e]`
+when `D[e] = 1 / r_edge[e]`. All entries of `r_edge` must be finite and strictly positive so that
+`D[e] = 1 / r_edge[e]` is always finite and positive.
+"""
+function risk_optimal_path(
+    net::FVNetwork,
+    r_edge::AbstractVector{<:Real},
+    active::AbstractVector{Bool},
+    src::Integer,
+    dst::Integer,
+)
+    n_edges = length(net.edges)
+    length(r_edge) == n_edges ||
+        throw(ArgumentError("length(r_edge)=$(length(r_edge)) must match n_edges=$n_edges"))
+    inv_r = Vector{Float64}(undef, n_edges)
+    @inbounds for e in 1:n_edges
+        re = Float64(r_edge[e])
+        (isfinite(re) && re > 0.0) ||
+            throw(ArgumentError("r_edge entries must all be finite and positive; got $re at edge $e"))
+        inv_r[e] = 1.0 / re
+    end
+    return least_resistance_path(net, inv_r, active, src, dst)
+end

@@ -23,6 +23,7 @@ mutable struct FVModel
     frontier::Vector{Int}
     body::BitMatrix
     counter::Matrix{Float64}
+    r_edge::Vector{Float64}
     step::Int
     t::Float64
 end
@@ -44,27 +45,29 @@ function init_model(p::FrontVeinParams, layout::FVLayout)::FVModel
     q = zeros(Float64, n_edges)
     p_node = zeros(Float64, n_nodes)
     counter = zeros(Float64, p.W, p.H)
+    r_edge = edge_decay_rates(net, p)
     activate_edges!(active, D, net, body, p)
     frontier = frontier_nodes(net, body, active)
-    return FVModel(p, layout, net, D, active, q, p_node, Float64[], frontier, body, counter, 0, 0.0)
+    return FVModel(p, layout, net, D, active, q, p_node, Float64[], frontier, body, counter, r_edge, 0, 0.0)
 end
 
 include("Step.jl")
 include("Observe.jl")
 
-export FrontVeinParams,
+export FrontVeinParams, r_at,
        FVLayout,
-       layout_centre, layout_corner, layout_ucorridor, layout_snake, snell_layout,
+       layout_centre, layout_corner, layout_ucorridor, layout_snake, snell_layout, light_field,
        shortest_path_length, centre_line_length,
        FVNetwork, build_network,
        solve_flow!,
-       vein_gain, activate_edges!, adapt!,
+       vein_gain, activate_edges!, edge_decay_rates, adapt!,
        init_body, frontier_nodes, deliver_and_fill!,
        FVModel, init_model, fv_step!, run_frontvein,
        count_components_8, count_holes_4,
        front_radius_profile, flux_concentration, vein_graph_metrics, main_vein_path,
        least_resistance_path, thick_mask, trunk_reach,
        region_front_speed, side_angles, crossing_x, fermat_crossing, snell_residual,
+       risk_crossing, risk_optimal_path,
        Recorder, write_outputs
 
 end # module FrontVein

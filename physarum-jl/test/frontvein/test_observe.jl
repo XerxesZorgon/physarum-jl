@@ -385,4 +385,51 @@ end
         @test isnan(region_front_speed(falses(300, 300), falses(300, 300), hab, reg_all, 5))
         @test isnan(region_front_speed(trues(300, 300), trues(300, 300), hab, reg_all, 5))
     end
+
+    @testset "Risk observables (ADR-014, M17)" begin
+        P = (80.0, 50.0)
+        T = (220.0, 250.0)
+        yb = 150.0
+
+        # risk_crossing: lower side risky (n1 = ρ, n2 = 1)
+        @test risk_crossing(P, T, yb, 1.0,  1.0) ≈ 150.0    atol = 0.01
+        @test risk_crossing(P, T, yb, 1.5,  1.0) ≈ 129.8750 atol = 0.01
+        @test risk_crossing(P, T, yb, 2.0,  1.0) ≈ 118.1841 atol = 0.01
+        @test risk_crossing(P, T, yb, 2.14, 1.0) ≈ 115.8098 atol = 0.01
+        @test risk_crossing(P, T, yb, 3.0,  1.0) ≈ 105.8955 atol = 0.01
+
+        # risk_crossing: upper side risky (n1 = 1, n2 = ρ)
+        @test risk_crossing(P, T, yb, 1.0, 1.0)  ≈ 150.0    atol = 0.01
+        @test risk_crossing(P, T, yb, 1.0, 1.5)  ≈ 170.1250 atol = 0.01
+        @test risk_crossing(P, T, yb, 1.0, 2.0)  ≈ 181.8159 atol = 0.01
+        @test risk_crossing(P, T, yb, 1.0, 2.14) ≈ 184.1902 atol = 0.01
+        @test risk_crossing(P, T, yb, 1.0, 3.0)  ≈ 194.1045 atol = 0.01
+
+        # risk_optimal_path on hand-constructed diamond graph
+        coords = [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (2.0, 0.0)]
+        edges  = [(1, 2), (2, 4), (1, 3), (3, 4)]
+        L      = fill(sqrt(2.0), 4)
+        net_d  = _make_graph(coords, edges, L)
+        act_d  = trues(4)
+
+        rp1 = risk_optimal_path(net_d, [1.0, 1.0, 0.5, 0.5], act_d, 1, 4)
+        @test rp1.nodes == [1, 3, 4]
+        @test rp1.resistance ≈ sqrt(2.0) atol = 1e-9
+
+        rp2 = risk_optimal_path(net_d, [0.5, 0.5, 1.0, 1.0], act_d, 1, 4)
+        @test rp2.nodes == [1, 2, 4]
+        @test rp2.resistance ≈ sqrt(2.0) atol = 1e-9
+
+        # Record-only (no assertion): discrete risk_optimal_path crossing on snell_layout(side = :C)
+        lay_c, _ = snell_layout(side = :C)
+        p_a = FrontVeinParams(r = light_field(2.0, :A))
+        net_c = build_network(p_a, lay_c)
+        r_edge_a = edge_decay_rates(net_c, p_a)
+        tgt_u = argmin(u -> (net_c.xs[u] - 220.0)^2 + (net_c.ys[u] - 250.0)^2, 1:length(net_c.xs))
+        rp_c = risk_optimal_path(net_c, r_edge_a, trues(length(net_c.edges)), net_c.inoc_node, tgt_u)
+        path_c = Tuple{Float64,Float64}[(net_c.xs[u], net_c.ys[u]) for u in rp_c.nodes]
+        xc_disc = crossing_x(path_c, 150.0)
+        println("T093 record-only discrete risk_optimal_path (side :A, ρ=2): x_cross = ",
+                round(xc_disc; digits = 4), ", offset from 118.1841 = ", round(xc_disc - 118.1841; digits = 4))
+    end
 end

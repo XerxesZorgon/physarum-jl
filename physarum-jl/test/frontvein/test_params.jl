@@ -132,4 +132,53 @@ using .FrontVein
         f_inf = copy(field); f_inf[8, 6] = Inf
         @test_throws ArgumentError FrontVeinParams(W = W, H = H, fill = f_inf)
     end
+
+    @testset "Spatial vein decay r field and r_at accessor" begin
+        # Scalar default and integer conversion
+        p_def = FrontVeinParams()
+        @test p_def.r === 0.15
+        @test r_at(p_def, 1, 1) === 0.15
+        @test r_at(p_def, 150, 150) === 0.15
+        p_int = FrontVeinParams(r = 1)
+        @test p_int.r === 1.0
+        @test r_at(p_int, 5, 7) === 1.0
+
+        # Valid W x H field accepted and indexed by (i, j)
+        W, H = 10, 8
+        r_field = fill(0.15, W, H)
+        r_field[:, 5:8] .= 0.30
+        p_rf = FrontVeinParams(W = W, H = H, r = r_field)
+        @test p_rf.r isa Matrix{Float64}
+        @test size(p_rf.r) == (W, H)
+        @test r_at(p_rf, 1, 1) == 0.15
+        @test r_at(p_rf, 10, 4) == 0.15
+        @test r_at(p_rf, 1, 5) == 0.30
+        @test r_at(p_rf, 10, 8) == 0.30
+
+        # Keyword copy constructor preserves r field
+        p_copy = FrontVeinParams(p_rf; μ = 1.4)
+        @test p_copy.μ == 1.4
+        @test r_at(p_copy, 4, 6) == 0.30
+
+        # Invalid scalar r (NaN / Inf)
+        @test_throws ArgumentError FrontVeinParams(r = NaN)
+        @test_throws ArgumentError FrontVeinParams(r = Inf)
+
+        # Wrong-size fields throw ArgumentError
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, r = fill(0.15, W - 1, H))
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, r = fill(0.15, W, H + 1))
+
+        # Zero, negative, NaN, and Inf entries throw ArgumentError
+        r_zero = copy(r_field); r_zero[3, 4] = 0.0
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, r = r_zero)
+
+        r_neg = copy(r_field); r_neg[7, 2] = -0.1
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, r = r_neg)
+
+        r_nan = copy(r_field); r_nan[2, 2] = NaN
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, r = r_nan)
+
+        r_inf = copy(r_field); r_inf[8, 6] = Inf
+        @test_throws ArgumentError FrontVeinParams(W = W, H = H, r = r_inf)
+    end
 end

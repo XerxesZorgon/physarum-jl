@@ -83,7 +83,7 @@ function fv_step!(m::FVModel)::Symbol
     if status == :ok
         deliver_and_fill!(m.body, m.counter, m.net, m.frontier, m.J, m.layout, p)
     end
-    adapt!(m.D, m.q, m.active, p)
+    adapt!(m.D, m.q, m.active, p, m.r_edge)
     m.step += 1
     m.t = m.step * p.dt
     return status

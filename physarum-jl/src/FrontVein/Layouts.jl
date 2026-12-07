@@ -259,6 +259,67 @@ function snell_layout(;
     return (layout, fill_field)
 end
 
+const LIGHT_ALLOWED_SIDES = (:A, :B)
+
+"""
+    light_field(ρ, side; w = 4.0, r_dark = 0.15, W = 300, H = 300, yb = 150.0) -> Matrix{Float64}
+
+Construct a `W × H` spatial vein-decay field `r(x, y)` (indexed `[x, y]` with `x ∈ 1:W`,
+`y ∈ 1:H`, matching `snell_layout`) representing a lit half-plane where vein decay is
+multiplied by `ρ` (ADR-014):
+
+- `side = :A` (lower half lit, `y < yb`): `s(y) = 0.5 * (1 - tanh((y - yb) / w))`
+- `side = :B` (upper half lit, `y > yb`): `s(y) = 0.5 * (1 + tanh((y - yb) / w))`
+- `r(x, y) = r_dark * (1 + (ρ - 1) * s(y))`
+
+Throws `ArgumentError` unless `ρ > 0`, `w > 0`, `r_dark > 0`, `W > 0`, `H > 0`, `yb` is
+finite, and `side ∈ (:A, :B)`.
+"""
+function light_field(
+    ρ::Real,
+    side::Symbol;
+    w::Real = 4.0,
+    r_dark::Real = 0.15,
+    W::Integer = DEFAULT_W,
+    H::Integer = DEFAULT_H,
+    yb::Real = SNELL_Y_BOUNDARY,
+)::Matrix{Float64}
+    W_i, H_i = Int(W), Int(H)
+    (W_i > 0 && H_i > 0) || throw(ArgumentError("W and H must be positive; got ($W_i, $H_i)"))
+
+    ρ_f      = Float64(ρ)
+    w_f      = Float64(w)
+    r_dark_f = Float64(r_dark)
+    yb_f     = Float64(yb)
+
+    (isfinite(ρ_f) && ρ_f > 0.0) ||
+        throw(ArgumentError("ρ must be finite and positive; got $ρ"))
+    (isfinite(w_f) && w_f > 0.0) ||
+        throw(ArgumentError("w must be finite and positive; got $w"))
+    (isfinite(r_dark_f) && r_dark_f > 0.0) ||
+        throw(ArgumentError("r_dark must be finite and positive; got $r_dark"))
+    isfinite(yb_f) ||
+        throw(ArgumentError("yb must be finite; got $yb"))
+    side in LIGHT_ALLOWED_SIDES ||
+        throw(ArgumentError("side must be one of $LIGHT_ALLOWED_SIDES; got :$side"))
+
+    field = Matrix{Float64}(undef, W_i, H_i)
+    if ρ_f == 1.0
+        fill!(field, r_dark_f)
+        return field
+    end
+
+    sign_s = (side == :B) ? 1.0 : -1.0
+    @inbounds for j in 1:H_i
+        s = 0.5 * (1.0 + sign_s * tanh((Float64(j) - yb_f) / w_f))
+        val = r_dark_f * (1.0 + (ρ_f - 1.0) * s)
+        for i in 1:W_i
+            field[i, j] = val
+        end
+    end
+    return field
+end
+
 # ── Shared grid-index & binary-heap helpers ──────────────────────────────────
 
 @inline _cell_idx(x::Int, y::Int, W::Int)::Int = x + (y - 1) * W

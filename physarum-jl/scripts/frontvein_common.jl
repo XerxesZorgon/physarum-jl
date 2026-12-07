@@ -93,7 +93,7 @@ function run_settle_phase!(
     for s in 1:n_steps
         _, st = solve_flow!(m.q, m.p_node, m.net, m.D, m.active, settle_frontier, :flux, p.Q0)
         st == :ok || return (false, steps_done)
-        adapt!(m.D, m.q, m.active, p)
+        adapt!(m.D, m.q, m.active, p, m.r_edge)
         m.step += 1
         m.t = m.step * p.dt
         m.frontier = settle_frontier
