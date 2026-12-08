@@ -8,7 +8,7 @@
 # Leaves v1 report.md and report.json untouched.
 #
 # Usage:
-#   julia --project scripts/fidelity_frontvein.jl [--seeds N] [--out DIR]
+#   julia --project scripts/fidelity_frontvein.jl [--seeds N] [--out DIR] [--mu X]
 
 include(joinpath(@__DIR__, "cli_common.jl"))
 include(joinpath(PROJECT_ROOT, "src", "FrontVein", "FrontVein.jl"))
@@ -50,12 +50,20 @@ const F9_TARGET_ANGLE_DEG    = 45.0
 const F9_ANGLE_TOL_DEG       = 22.5
 
 function print_usage()
-    println("Usage: julia --project scripts/fidelity_frontvein.jl [--seeds N] [--out DIR]")
+    println("Usage: julia --project scripts/fidelity_frontvein.jl [--seeds N] [--out DIR] [--mu X]")
+end
+
+function parse_pos_float(raw::AbstractString, flag::AbstractString, usage::Function)::Float64
+    val = tryparse(Float64, raw)
+    (val === nothing || !isfinite(val) || val <= 0.0) &&
+        cli_error("$flag must be a positive finite number; got $raw.", usage)
+    return val
 end
 
 function parse_args(args::Vector{String})
     n_seeds = DEFAULT_N_SEEDS
     out_dir = DEFAULT_OUT_DIR
+    mu::Union{Nothing,Float64} = nothing
     i = 1
     while i <= length(args)
         arg = args[i]
@@ -65,6 +73,9 @@ function parse_args(args::Vector{String})
         elseif arg == "--out"
             out_dir = require_flag_val(args, i, "--out", print_usage)
             i += 2
+        elseif arg == "--mu"
+            mu = parse_pos_float(require_flag_val(args, i, "--mu", print_usage), "--mu", print_usage)
+            i += 2
         elseif arg == "-h" || arg == "--help"
             print_usage()
             exit(0)
@@ -72,8 +83,11 @@ function parse_args(args::Vector{String})
             cli_error("unknown argument '$arg'.", print_usage)
         end
     end
-    return (n_seeds = n_seeds, out_dir = resolve_project_path(out_dir))
+    return (n_seeds = n_seeds, out_dir = resolve_project_path(out_dir), mu = mu)
 end
+
+make_params(mu::Nothing; kwargs...) = FrontVeinParams(; kwargs...)
+make_params(mu::Float64; kwargs...) = FrontVeinParams(; μ = mu, kwargs...)
 
 # ── Statistical & formatting helpers ─────────────────────────────────────────
 
@@ -569,12 +583,17 @@ function main()
     cfg = parse_args(ARGS)
     n_seeds = cfg.n_seeds
     out_root = cfg.out_dir
-    v2_root = joinpath(out_root, V2_SUBDIR)
+    base_p = make_params(cfg.mu)
+    suffix = cfg.mu === nothing ? "" : "_mu$(cfg.mu)"
+    run_subdir = "$(V2_SUBDIR)$(suffix)"
+    md_name = "report_v2$(suffix).md"
+    json_name = "report_v2$(suffix).json"
+    v2_root = joinpath(out_root, run_subdir)
     mkpath(out_root)
     mkpath(v2_root)
 
     t_start = time()
-    println("FrontVein fidelity runner v2 (M15): seeds = 1:$n_seeds, out = $out_root")
+    println("FrontVein fidelity runner v2 (M15): seeds = 1:$n_seeds, μ = $(base_p.μ), a_d = $(base_p.a_d), out = $out_root")
 
     lay_centre = layout_centre()
     lay_u      = layout_ucorridor()
@@ -592,7 +611,7 @@ function main()
         println("  Seed $k/$n_seeds: centre_flux ...")
         push!(centre_flux, run_single_case(
             "centre_flux",
-            FrontVeinParams(seed = k, mode = :flux, stop = :wall),
+            make_params(cfg.mu; seed = k, mode = :flux, stop = :wall),
             lay_centre, v2_root;
             angle_range = :full,
             r_star = R_STAR_CENTRE,
@@ -604,7 +623,7 @@ function main()
         println("  Seed $k/$n_seeds: centre_uniform ...")
         push!(centre_uniform, run_single_case(
             "centre_uniform",
-            FrontVeinParams(seed = k, mode = :uniform, stop = :wall),
+            make_params(cfg.mu; seed = k, mode = :uniform, stop = :wall),
             lay_centre, v2_root;
             angle_range = :full,
             r_star = R_STAR_CENTRE,
@@ -616,8 +635,8 @@ function main()
         println("  Seed $k/$n_seeds: centre_flux_fast_front (F5: Q0=1.0, fill=616.0) ...")
         push!(centre_flux_fast_front, run_single_case(
             "centre_flux_fast_front",
-            FrontVeinParams(seed = k, mode = :flux, stop = :wall,
-                            Q0 = F5_FAST_FRONT_Q0, fill = F5_FAST_FRONT_FILL),
+            make_params(cfg.mu; seed = k, mode = :flux, stop = :wall,
+                        Q0 = F5_FAST_FRONT_Q0, fill = F5_FAST_FRONT_FILL),
             lay_centre, v2_root;
             angle_range = :full,
             r_star = R_STAR_CENTRE,
@@ -626,8 +645,8 @@ function main()
         println("  Seed $k/$n_seeds: centre_flux_fast_q0 (F5b: Q0=2.0, fill=154.0) ...")
         push!(centre_flux_fast_q0, run_single_case(
             "centre_flux_fast_q0",
-            FrontVeinParams(seed = k, mode = :flux, stop = :wall,
-                            Q0 = F5B_FAST_Q0, fill = F5B_FAST_FILL),
+            make_params(cfg.mu; seed = k, mode = :flux, stop = :wall,
+                        Q0 = F5B_FAST_Q0, fill = F5B_FAST_FILL),
             lay_centre, v2_root;
             angle_range = :full,
             r_star = R_STAR_CENTRE,
@@ -636,7 +655,7 @@ function main()
         println("  Seed $k/$n_seeds: ucorridor_flux (F3 + 20 tu settle) ...")
         push!(ucorridor_flux, run_single_case(
             "ucorridor_flux",
-            FrontVeinParams(seed = k, mode = :flux, stop = :far),
+            make_params(cfg.mu; seed = k, mode = :flux, stop = :far),
             lay_u, v2_root;
             angle_range = :full,
             r_star = nothing,
@@ -646,7 +665,7 @@ function main()
         println("  Seed $k/$n_seeds: corner_flux (F9) ...")
         push!(corner_flux, run_single_case(
             "corner_flux",
-            FrontVeinParams(seed = k, mode = :flux, stop = :far),
+            make_params(cfg.mu; seed = k, mode = :flux, stop = :far),
             lay_corner, v2_root;
             angle_range = :quadrant,
             r_star = R_STAR_CORNER,
@@ -656,7 +675,7 @@ function main()
         println("  Seed $k/$n_seeds: corner_uniform (F9 control) ...")
         push!(corner_uniform, run_single_case(
             "corner_uniform",
-            FrontVeinParams(seed = k, mode = :uniform, stop = :far),
+            make_params(cfg.mu; seed = k, mode = :uniform, stop = :far),
             lay_corner, v2_root;
             angle_range = :quadrant,
             r_star = R_STAR_CORNER,
@@ -951,9 +970,10 @@ function main()
     md = IOBuffer()
     println(md, "# FrontVein Fidelity Report v2 (Milestone M15)")
     println(md)
+    println(md, "- **Parameters:** μ = $(base_p.μ), a_d = $(base_p.a_d)")
     println(md, "- **M15 measurement changes over v1:** (1) main vein = hydraulic `least_resistance_path` (edge cost `L/D`), with widest path `main_vein_path` reported alongside; (2) F2 and F9 use relative thick-vein threshold `D ≥ 0.1·max D` (`thick_mask`, `trunk_reach`), with fixed `D > 1.0` reported alongside; (3) F3 completes the arrival path to the target by its straight-line remainder and adds a 20-tu post-arrival settle phase (body fixed, target node as only sink, REPORTED); (4) F4 reports `r(θ)` std at `r̄ = 60, 80, 100, 120` (pass rule at 100 only); (5) F5 redesigned to `fill × 2` (`616`) at fixed `Q0 = 1.0` (front twice as fast, same vein flux; Schenz Fig. 7 analogue) with one-sided MW `p < 0.05`, keeping v1's `Q0 × 2, fill ÷ 2` as `F5b` (REPORTED); (6) new `D1` diagnostic (REPORTED) comparing flux vs uniform at matched `t = 40, 80, 120` and matched `r̄ = 60, 100`. No model dynamics or parameters were modified.")
     println(md, "- **Model build:** Task 077a dynamics + Task 079 Observe v2 (`least_resistance_path`, `thick_mask`, `trunk_reach`).")
-    println(md, "- **Seeds:** 1–$n_seeds (`$(length(all_runs))` total runs across 7 cases; per-run outputs under `v2/<case>/seed_<k>/`)")
+    println(md, "- **Seeds:** 1–$n_seeds (`$(length(all_runs))` total runs across 7 cases; per-run outputs under `$run_subdir/<case>/seed_<k>/`)")
     println(md, "- **Wall-clock time:** $(round(total_wall_s; digits = 1)) s")
     println(md, "- **R\\*:** $(Int(R_STAR_CENTRE)) cells (centre), $(Int(R_STAR_CORNER)) cells (corner)")
     println(md, "- **Unexpected stops / stalls:** $(length(anomalies))")
@@ -970,7 +990,7 @@ function main()
     println(md, "- **F2 (Tree coarsening and trunks):** Centre flux at R* = $(Int(R_STAR_CENTRE)) with relative threshold `D ≥ 0.1·max D` (mean max D = $(fmt_pm(f2_dmax_m, f2_dmax_s))): $(count(f2_pass_vec))/$n_seeds passed; thick veins = $(fmt_pm(f2_nv_rel_m, f2_nv_rel_s)), cycle rank = $(fmt_pm(f2_cr_rel_m, f2_cr_rel_s)), `trunk_reach` gap = $(fmt_pm(f2_gap_rel_m, f2_gap_rel_s)) cells (within $(Int(RIM_TOL_CELLS)) cells of rim in $(count(f2_reach_rel))/$n_seeds seeds). Fixed `D > 1.0` alongside: $(count(f2_pass_fix_vec))/$n_seeds passed; thick veins = $(fmt_pm(f2_nv_fix_m, f2_nv_fix_s)), cycle rank = $(fmt_pm(f2_cr_fix_m, f2_cr_fix_s)), tip-to-rim = $(fmt_pm(f2_tip_fix_m, f2_tip_fix_s)) cells (rim $(count(f2_reach_fix))/$n_seeds).")
     println(md, "- **F3 (U-corridor centre-in-centre + settle):** At arrival (stop `:far` within 5 cells of target; endpoint remainder = $(fmt_pm(f3_td_m, f3_td_s; digits = 2)) cells), the completed `least_resistance_path` length is $(fmt_pm(f3_lr_len_m, f3_lr_len_s; digits = 2)) cells → ratio to exact Euclidean geodesic ($(fmt_f(u_sp_eucl; digits = 4))) = **$(fmt_pm(f3_lr_m, f3_lr_s; digits = 4))** (centre-line ratio = $(fmt_f(u_cl_ratio_eucl; digits = 3)); Dijkstra denominator ratio = $(fmt_pm(f3_lr_dk_m, f3_lr_dk_s; digits = 4))). Secondary `main_vein_path` (widest) completed ratio = $(fmt_pm(f3_mv_m, f3_mv_s; digits = 4)) (uncompleted raw = $(fmt_pm(f3_mv_raw_m, f3_mv_raw_s; digits = 4))). Arrival lateral offsets of LR path (signed + toward inner wall; mean |offset| in parentheses): left arm $(fmt_pm(f3_left_s_m, f3_left_s_sd)) ($(fmt_f(f3_left_a_m; digits = 2))), right arm $(fmt_pm(f3_right_s_m, f3_right_s_sd)) ($(fmt_f(f3_right_a_m; digits = 2))), bend $(fmt_pm(f3_bend_s_m, f3_bend_s_sd)) ($(fmt_f(f3_bend_a_m; digits = 2))) cells; arrival thick veins (rel 0.1) = $(fmt_pm(f3_arr_nv_m, f3_arr_nv_s; digits = 1)). " *
         (f3_nondisc ? "Marked **NON-DISCRIMINATING**. " : "") *
-        "**Settle phase (REPORTED; $(Int(SETTLE_DURATION)) tu = $(round(Int, SETTLE_DURATION / FrontVeinParams().dt)) steps, body fixed, target node as only sink; ok $(count(f3_s_ok))/$n_seeds):** completed LR ratio = **$(fmt_pm(f3_s_lr_m, f3_s_lr_s; digits = 4))** (widest = $(fmt_pm(f3_s_mv_m, f3_s_mv_s; digits = 4))); settled lateral offsets: left arm $(fmt_pm(f3_s_left_s_m, f3_s_left_s_sd)) ($(fmt_f(f3_s_left_a_m; digits = 2))), right arm $(fmt_pm(f3_s_right_s_m, f3_s_right_s_sd)) ($(fmt_f(f3_s_right_a_m; digits = 2))), bend $(fmt_pm(f3_s_bend_s_m, f3_s_bend_s_sd)) ($(fmt_f(f3_s_bend_a_m; digits = 2))) cells; thick veins after settling = $(fmt_pm(f3_s_nv_m, f3_s_nv_s; digits = 1)) (rel 0.1; cycle rank $(fmt_pm(f3_s_cr_m, f3_s_cr_s; digits = 2)), max D $(fmt_pm(f3_s_dm_m, f3_s_dm_s; digits = 2)), fixed D>1 = $(fmt_pm(f3_s_nfx_m, f3_s_nfx_s; digits = 1))).")
+        "**Settle phase (REPORTED; $(Int(SETTLE_DURATION)) tu = $(round(Int, SETTLE_DURATION / base_p.dt)) steps, body fixed, target node as only sink; ok $(count(f3_s_ok))/$n_seeds):** completed LR ratio = **$(fmt_pm(f3_s_lr_m, f3_s_lr_s; digits = 4))** (widest = $(fmt_pm(f3_s_mv_m, f3_s_mv_s; digits = 4))); settled lateral offsets: left arm $(fmt_pm(f3_s_left_s_m, f3_s_left_s_sd)) ($(fmt_f(f3_s_left_a_m; digits = 2))), right arm $(fmt_pm(f3_s_right_s_m, f3_s_right_s_sd)) ($(fmt_f(f3_s_right_a_m; digits = 2))), bend $(fmt_pm(f3_s_bend_s_m, f3_s_bend_s_sd)) ($(fmt_f(f3_s_bend_a_m; digits = 2))) cells; thick veins after settling = $(fmt_pm(f3_s_nv_m, f3_s_nv_s; digits = 1)) (rel 0.1; cycle rank $(fmt_pm(f3_s_cr_m, f3_s_cr_s; digits = 2)), max D $(fmt_pm(f3_s_dm_m, f3_s_dm_s; digits = 2)), fixed D>1 = $(fmt_pm(f3_s_nfx_m, f3_s_nfx_s; digits = 1))).")
     f4_parts = String[]
     for R in F4_RADII
         d = f4_by_r[R]
@@ -1021,11 +1041,11 @@ function main()
     println(md, "| F9 | $(v1_str("F9")) | REPORTED: $f9_measured |")
     println(md, "| D1 | — (new in v2) | REPORTED: $d1_measured |")
 
-    open(joinpath(out_root, "report_v2.md"), "w") do io
+    open(joinpath(out_root, md_name), "w") do io
         write(io, String(take!(md)))
     end
 
-    # ── Write report_v2.json ─────────────────────────────────────────────────
+    # ── Write report JSON ────────────────────────────────────────────────────
     f4_json_radii = Dict{String,Any}()
     for R in F4_RADII
         d = f4_by_r[R]
@@ -1044,6 +1064,8 @@ function main()
     report_obj = Dict{String,Any}(
         "version"       => "v2 (M15)",
         "model_build"   => "Task 077a dynamics + Task 079 Observe v2 (least_resistance_path, thick_mask, trunk_reach)",
+        "mu"            => base_p.μ,
+        "a_d"           => base_p.a_d,
         "n_seeds"       => n_seeds,
         "total_runs"    => length(all_runs),
         "wall_time_s"   => total_wall_s,
@@ -1208,16 +1230,16 @@ function main()
         ),
     )
 
-    open(joinpath(out_root, "report_v2.json"), "w") do io
+    open(joinpath(out_root, json_name), "w") do io
         JSON3.pretty(io, _json_clean(report_obj))
     end
 
     # ── Console summary ──────────────────────────────────────────────────────
-    println("\n=== FrontVein Fidelity v2 Summary (seeds 1:$n_seeds, $(round(total_wall_s; digits = 1)) s) ===")
+    println("\n=== FrontVein Fidelity v2 Summary (seeds 1:$n_seeds, μ = $(base_p.μ), $(round(total_wall_s; digits = 1)) s) ===")
     for (chk, meas, _, st) in rows
         println("  $chk [$st]: $meas")
     end
-    println("Reports written to: $(joinpath(out_root, "report_v2.md")) and report_v2.json")
+    println("Reports written to: $(joinpath(out_root, md_name)) and $json_name")
 end
 
 main()
