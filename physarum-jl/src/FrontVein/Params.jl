@@ -3,7 +3,8 @@
 const ALLOWED_MODES            = (:flux, :uniform)
 const ALLOWED_STOPS            = (:wall, :far, :tmax)
 const ALLOWED_RETRACTS         = (:none, :post, :all)
-const ALLOWED_RETRACT_SUPPORTS = (:flux, :D)
+const ALLOWED_RETRACT_SUPPORTS   = (:flux, :D)
+const ALLOWED_RETRACT_PEEL_MODES = (:layer, :distance)
 
 Base.@kwdef struct FrontVeinParams
     W::Int                    = 300
@@ -32,11 +33,12 @@ Base.@kwdef struct FrontVeinParams
     retract_support::Symbol   = :flux
     retract_guard::Bool       = true
     retract_peel::Bool        = true
+    retract_peel_mode::Symbol = :distance
 
     function FrontVeinParams(W, H, n_nodes, seed, μ, D0, r, a_d, dt, Q0, fill,
                              mode, smooth, tmax, stop, far_point, stall_window, A,
                              retract, retract_d, retract_rel, retract_tau, retract_wf,
-                             retract_support, retract_guard, retract_peel)
+                             retract_support, retract_guard, retract_peel, retract_peel_mode)
         W > 0                 || throw(ArgumentError("W must be positive; got $W"))
         H > 0                 || throw(ArgumentError("H must be positive; got $H"))
         n_nodes > 0           || throw(ArgumentError("n_nodes must be positive; got $n_nodes"))
@@ -94,10 +96,12 @@ Base.@kwdef struct FrontVeinParams
             throw(ArgumentError("retract_wf must be finite and non-negative; got $retract_wf"))
         retract_support in ALLOWED_RETRACT_SUPPORTS ||
             throw(ArgumentError("retract_support must be one of $ALLOWED_RETRACT_SUPPORTS; got :$retract_support"))
+        retract_peel_mode in ALLOWED_RETRACT_PEEL_MODES ||
+            throw(ArgumentError("retract_peel_mode must be one of $ALLOWED_RETRACT_PEEL_MODES; got :$retract_peel_mode"))
         new(W, H, n_nodes, seed, μ, D0, r_val, a_d, dt, Q0, fill_val,
             mode, smooth, tmax, stop, far_point, stall_window, A,
             retract, retract_d, retract_rel, retract_tau, retract_wf,
-            retract_support, retract_guard, retract_peel)
+            retract_support, retract_guard, retract_peel, retract_peel_mode)
     end
 end
 

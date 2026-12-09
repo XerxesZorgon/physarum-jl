@@ -209,6 +209,74 @@ function _mark_front_support!(
     end
 end
 
+function _compute_peel_geodesic(
+    body_start::BitMatrix,
+    supported::BitMatrix,
+    hab::BitMatrix,
+)::Vector{Float64}
+    W, H = size(body_start)
+    n_cells = W * H
+    dist = fill(Inf, n_cells)
+    unsup = BitMatrix(body_start .& .!supported)
+    cell_steps = zeros(UInt64, n_cells)
+    heap_d = Float64[]
+    heap_i = Int[]
+
+    d_axial = _steps_to_dist(STEP_INC_AXIAL)
+    d_diag = _steps_to_dist(STEP_INC_DIAG)
+
+    @inbounds for j in 1:H, i in 1:W
+        unsup[i, j] || continue
+        has_axial = false
+        has_diag = false
+        for (dx, dy, _) in OFFSETS_8
+            si, sj = i + dx, j + dy
+            in_b = _in_bounds(si, sj, W, H)
+            is_seed = !in_b || !hab[si, sj] || !body_start[si, sj]
+            is_seed || continue
+            if dx == 0 || dy == 0
+                has_axial = true
+                break
+            elseif in_b && unsup[i + dx, j] && unsup[i, j + dy]
+                has_diag = true
+            end
+        end
+        if has_axial
+            idx = _cell_idx(i, j, W)
+            dist[idx] = d_axial
+            cell_steps[idx] = STEP_INC_AXIAL
+            _heap_push!(heap_d, heap_i, d_axial, idx)
+        elseif has_diag
+            idx = _cell_idx(i, j, W)
+            dist[idx] = d_diag
+            cell_steps[idx] = STEP_INC_DIAG
+            _heap_push!(heap_d, heap_i, d_diag, idx)
+        end
+    end
+
+    @inbounds while !isempty(heap_d)
+        d, idx = _heap_pop!(heap_d, heap_i)
+        d > dist[idx] && continue
+        x, y = _idx_to_xy(idx, W)
+        steps = cell_steps[idx]
+        for (dx, dy, _) in OFFSETS_8
+            nx, ny = x + dx, y + dy
+            (_in_bounds(nx, ny, W, H) && unsup[nx, ny] && _can_step_diag(unsup, x, y, dx, dy)) || continue
+            is_diag = (dx != 0 && dy != 0)
+            n_steps = steps + (is_diag ? STEP_INC_DIAG : STEP_INC_AXIAL)
+            nd = _steps_to_dist(n_steps)
+            nidx = _cell_idx(nx, ny, W)
+            if nd < dist[nidx]
+                dist[nidx] = nd
+                cell_steps[nidx] = n_steps
+                _heap_push!(heap_d, heap_i, nd, nidx)
+            end
+        end
+    end
+
+    return dist
+end
+
 """
     retract_step!(m::FVModel; sink_node::Int = 0, protect_front::Bool = false) -> Int
 
@@ -239,14 +307,30 @@ Support rule:
 
 Timer and edge switch-off:
 - When `m.params.retract_peel == false` (bulk mode): for every body cell, if supported,
-  `m.unsup_t[i, j] = 0.0`; otherwise `m.unsup_t[i, j] += m.params.dt`.
-- When `m.params.retract_peel == true` (edge-inward mode, default): a body cell is *exposed*
-  if any of its 8 neighbours (evaluated on a snapshot of `m.body` at the start of the step)
-  is off-grid, non-habitat, or not body (empty or retracted). Supported cells and unsupported
-  interior (non-exposed) cells reset `m.unsup_t[i, j] = 0.0`; only unsupported exposed cells
-  increment `m.unsup_t[i, j] += m.params.dt`, so at most one outer layer can retract per step.
-- Any body cell reaching `m.unsup_t[i, j] >= m.params.retract_tau - 1e-9` retracts:
-  `m.body[i, j] = false`, `m.retracted[i, j] = true`, `m.unsup_t[i, j] = 0.0`.
+  `m.unsup_t[i, j] = 0.0`; otherwise `m.unsup_t[i, j] += m.params.dt`. Any body cell
+  reaching `m.unsup_t[i, j] >= m.params.retract_tau - 1e-9` retracts.
+- When `m.params.retract_peel == true` and `m.params.retract_peel_mode == :layer`
+  (layer-by-layer peel): a body cell is *exposed* if any of its 8 neighbours (evaluated on a
+  snapshot of `m.body` at the start of the step) is off-grid, non-habitat, or not body
+  (empty or retracted). Supported cells and unsupported interior (non-exposed) cells reset
+  `m.unsup_t[i, j] = 0.0`; only unsupported exposed cells increment
+  `m.unsup_t[i, j] += m.params.dt` and retract when
+  `m.unsup_t[i, j] >= m.params.retract_tau - 1e-9`, so at most one outer layer retracts per
+  `retract_tau` (Chebyshev metric).
+- When `m.params.retract_peel == true` and `m.params.retract_peel_mode == :distance`
+  (distance-clock peel, default): on a snapshot of `m.body` at the start of the step,
+  computes the 8-connected geodesic distance `G` (axial step `1`, diagonal `√2`, no corner
+  cutting, exact step-count scheme) over unsupported body cells, seeded at distance `0` from
+  every non-body cell (empty, retracted, non-habitat, or off-grid) 8-adjacent to an
+  unsupported body cell (`G = Inf` if unreachable). Supported cells reset
+  `m.unsup_t[i, j] = 0.0` and `m.peel_d0[i, j] = NaN`. An unsupported cell with
+  `isnan(m.peel_d0[i, j])` and finite `G` freezes `m.peel_d0[i, j] = G`. While `m.peel_d0`
+  is finite, `m.unsup_t[i, j] += m.params.dt`, and the cell retracts when
+  `m.unsup_t[i, j] >= m.params.retract_tau * m.peel_d0[i, j] - 1e-9` (resetting
+  `m.peel_d0[i, j] = NaN`). Unreachable cells (still `NaN`) reset `m.unsup_t[i, j] = 0.0`
+  and do not retract.
+- On retraction: `m.body[i, j] = false`, `m.retracted[i, j] = true`, `m.unsup_t[i, j] = 0.0`
+  (and `m.peel_d0[i, j] = NaN` in `:distance` mode).
 - Every edge with at least one endpoint cell retracted is deactivated (`m.active[e] = false`,
   `m.D[e] = 0.0`).
 """
@@ -292,19 +376,55 @@ function retract_step!(
     if p.retract_peel
         hab = m.layout.habitat
         body_start = copy(body)
-        @inbounds for j in 1:H, i in 1:W
-            body_start[i, j] || continue
-            if supported[i, j] || !_is_exposed(body_start, hab, i, j, W, H)
-                unsup_t[i, j] = 0.0
-            else
-                ut = unsup_t[i, j] + dt
-                if ut >= tau_thresh
-                    body[i, j] = false
-                    retracted[i, j] = true
+        if p.retract_peel_mode == :distance
+            peel_d0 = m.peel_d0
+            G = _compute_peel_geodesic(body_start, supported, hab)
+            tau = p.retract_tau
+            @inbounds for j in 1:H, i in 1:W
+                body_start[i, j] || continue
+                if supported[i, j]
                     unsup_t[i, j] = 0.0
-                    n_retracted += 1
+                    peel_d0[i, j] = NaN
                 else
-                    unsup_t[i, j] = ut
+                    d0 = peel_d0[i, j]
+                    if isnan(d0)
+                        g = G[_cell_idx(i, j, W)]
+                        if isfinite(g)
+                            d0 = g
+                            peel_d0[i, j] = d0
+                        end
+                    end
+                    if isfinite(d0)
+                        ut = unsup_t[i, j] + dt
+                        if ut >= tau * d0 - RETRACT_TIME_EPS
+                            body[i, j] = false
+                            retracted[i, j] = true
+                            unsup_t[i, j] = 0.0
+                            peel_d0[i, j] = NaN
+                            n_retracted += 1
+                        else
+                            unsup_t[i, j] = ut
+                        end
+                    else
+                        unsup_t[i, j] = 0.0
+                    end
+                end
+            end
+        else
+            @inbounds for j in 1:H, i in 1:W
+                body_start[i, j] || continue
+                if supported[i, j] || !_is_exposed(body_start, hab, i, j, W, H)
+                    unsup_t[i, j] = 0.0
+                else
+                    ut = unsup_t[i, j] + dt
+                    if ut >= tau_thresh
+                        body[i, j] = false
+                        retracted[i, j] = true
+                        unsup_t[i, j] = 0.0
+                        n_retracted += 1
+                    else
+                        unsup_t[i, j] = ut
+                    end
                 end
             end
         end

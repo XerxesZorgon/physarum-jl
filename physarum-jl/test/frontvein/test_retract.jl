@@ -57,10 +57,12 @@ end
         @test p.retract_support == :flux
         @test p.retract_guard == true
         @test p.retract_peel == true
+        @test p.retract_peel_mode == :distance
 
         p2 = FrontVeinParams(p; retract = :all, retract_d = 3.0, retract_rel = 0.25,
                              retract_tau = 4.0, retract_wf = 0.0,
-                             retract_support = :D, retract_guard = false, retract_peel = false)
+                             retract_support = :D, retract_guard = false,
+                             retract_peel = false, retract_peel_mode = :layer)
         @test p2.retract == :all
         @test p2.retract_d == 3.0
         @test p2.retract_rel == 0.25
@@ -69,6 +71,7 @@ end
         @test p2.retract_support == :D
         @test p2.retract_guard == false
         @test p2.retract_peel == false
+        @test p2.retract_peel_mode == :layer
         @test p2.W == p.W && p2.μ == p.μ
 
         for mode in (:none, :post, :all)
@@ -77,11 +80,15 @@ end
         for sup in (:flux, :D)
             @test FrontVeinParams(retract_support = sup).retract_support == sup
         end
+        for pm in (:layer, :distance)
+            @test FrontVeinParams(retract_peel_mode = pm).retract_peel_mode == pm
+        end
         @test FrontVeinParams(retract_rel = 1.0).retract_rel == 1.0
         @test FrontVeinParams(retract_wf = 0.0).retract_wf == 0.0
 
         @test_throws ArgumentError FrontVeinParams(retract = :bad)
         @test_throws ArgumentError FrontVeinParams(retract_support = :bad)
+        @test_throws ArgumentError FrontVeinParams(retract_peel_mode = :bad)
         @test_throws ArgumentError FrontVeinParams(retract_d = 0.0)
         @test_throws ArgumentError FrontVeinParams(retract_d = -1.0)
         @test_throws ArgumentError FrontVeinParams(retract_d = NaN)
@@ -111,6 +118,16 @@ end
         @test m_old.unsup_t == zeros(W, H)
         @test m_old.protected == b_s
         @test m_old.protected !== m_old.body
+        @test size(m_old.peel_d0) == (W, H)
+        @test all(isnan, m_old.peel_d0)
+
+        # 17-arg positional outer constructor compatibility and init_model peel_d0 initialization
+        m_17 = _retract_make_model(p_s, lay_s, net_s, b_s, [0.1], BitVector([true]))
+        @test size(m_17.peel_d0) == (W, H)
+        @test all(isnan, m_17.peel_d0)
+        m_init = FrontVein.init_model(p_s, lay_s)
+        @test size(m_init.peel_d0) == (W, H)
+        @test all(isnan, m_init.peel_d0)
     end
 
     @testset "(a) Support geometry" begin
@@ -470,7 +487,8 @@ end
         net = _retract_make_net([(8.0, 8.0), (9.0, 8.0)], [(1, 2)])
         p = FrontVeinParams(W = W, H = H, n_nodes = 2, dt = 1.0,
                             retract = :post, retract_tau = 2.0,
-                            retract_support = :flux, retract_guard = false, retract_peel = true)
+                            retract_support = :flux, retract_guard = false,
+                            retract_peel = true, retract_peel_mode = :layer)
         body = falses(W, H)
         body[4:12, 4:12] .= true
         m = _retract_make_model(p, lay, net, body, [0.0], BitVector([false]))
@@ -528,7 +546,8 @@ end
         net_e = _retract_make_net([(3.0, 3.0), (4.0, 3.0)], [(1, 2)])
         p_e = FrontVeinParams(W = 5, H = 5, n_nodes = 2, dt = 1.0,
                               retract = :post, retract_tau = 1.0,
-                              retract_support = :flux, retract_guard = false, retract_peel = true)
+                              retract_support = :flux, retract_guard = false,
+                              retract_peel = true, retract_peel_mode = :layer)
         body_e = copy(hab_edge) # fills all habitat; border cells touch off-grid, (4, 3) touches non-habitat (5, 3)
         m_e = _retract_make_model(p_e, lay_e, net_e, body_e, [0.0], BitVector([false]))
         retract_step!(m_e)
@@ -561,5 +580,208 @@ end
         @test hash(m.D) === 0x2d0b7636ad160c8a
         @test hash(reinterpret(UInt64, m.D)) === 0x2d0b7636ad160c8a
         @test hash(m.active) === 0x206730af742869e5
+    end
+
+    @testset "(m) Isotropy (distance-clock vs layer peel)" begin
+        # 61x61 body with centre cell (31, 31) removed & retracted, and a 2-cell-wide protected
+        # border ring (x in {1,2,60,61} or y in {1,2,60,61}) so erosion comes only from (31, 31).
+        # dt = 0.1, retract_tau = 1.0, 200 steps = 20.0 tu:
+        #   :distance mode:
+        #     Along +x: geodesic distance to (31 + k, 31) is k -> retracts for k <= 20 => r_ax = 20.0.
+        #     Along +x,+y diagonal: geodesic distance to (31 + k, 31 + k) is k*sqrt(2) ->
+        #       14*sqrt(2) = 19.79899 <= 20 < 15*sqrt(2) = 21.21320 => k_diag = 14,
+        #       r_diag = 14*sqrt(2) ≈ 19.79899, r_diag / r_ax = 14*sqrt(2)/20 ≈ 0.98995 in [0.9, 1.1].
+        #   :layer mode (Chebyshev square):
+        #     Every 10 steps (1 tu) removes one 8-connected ring -> after 200 steps all cells with
+        #     max(|i - 31|, |j - 31|) <= 20 are retracted => k_ax = 20 (r_ax = 20.0),
+        #     k_diag = 20 (r_diag = 20*sqrt(2) ≈ 28.28427), r_diag / r_ax = sqrt(2) ≈ 1.41421 > 1.3.
+        W, H = 61, 61
+        cx, cy = 31, 31
+        lay = FVLayout(trues(W, H), (Float64(cx), Float64(cy)), 1.0, nothing, "isotropy")
+        net = _retract_make_net([(Float64(cx), Float64(cy)), (Float64(cx + 1), Float64(cy))], [(1, 2)])
+        prot = falses(W, H)
+        prot[1:2, :] .= true
+        prot[(W - 1):W, :] .= true
+        prot[:, 1:2] .= true
+        prot[:, (H - 1):H] .= true
+
+        function _run_isotropy(peel_mode::Symbol)
+            p = FrontVeinParams(W = W, H = H, n_nodes = 2, dt = 0.1,
+                                retract = :post, retract_tau = 1.0,
+                                retract_support = :flux, retract_guard = false,
+                                retract_peel = true, retract_peel_mode = peel_mode)
+            body = trues(W, H)
+            body[cx, cy] = false
+            m = _retract_make_model(p, lay, net, body, [0.0], BitVector([false]); protected = copy(prot))
+            m.retracted[cx, cy] = true
+            for _ in 1:200
+                retract_step!(m)
+            end
+            k_ax = maximum(k for k in 0:(W - cx) if m.retracted[cx + k, cy])
+            k_diag = maximum(k for k in 0:min(W - cx, H - cy) if m.retracted[cx + k, cy + k])
+            r_ax = Float64(k_ax)
+            r_diag = hypot(Float64(k_diag), Float64(k_diag))
+            return (m = m, r_ax = r_ax, r_diag = r_diag)
+        end
+
+        res_d = _run_isotropy(:distance)
+        @test res_d.m.retracted[cx, cy]
+        @test count_components_8(res_d.m.retracted) == 1
+        @test 17.0 <= res_d.r_ax <= 21.0
+        @test 17.0 <= res_d.r_diag <= 21.0
+        @test 0.9 <= res_d.r_diag / res_d.r_ax <= 1.1
+
+        res_l = _run_isotropy(:layer)
+        @test res_l.m.retracted[cx, cy]
+        @test count_components_8(res_l.m.retracted) == 1
+        @test res_l.r_diag / res_l.r_ax > 1.3
+    end
+
+    @testset "(n) Timing (1-cell-wide unsupported strip, :distance)" begin
+        # 13x3 grid: (1, 2) is non-body; (2:11, 2) is a 1-cell-wide unsupported strip of length 10;
+        # all surrounding cells (y=1, y=3, and x in 12:13) are protected body cells.
+        # Hand-computed:
+        #   Cell (k + 1, 2) has axial geodesic depth G = k (for k = 1..10) from non-body (1, 2).
+        #   With dt = 0.1, retract_tau = 1.0: peel_d0[k + 1, 2] freezes to k on step 1, and
+        #   unsup_t reaches k - 1e-9 at exactly step 10k (0.1 * 10k = k), and not before.
+        W, H = 13, 3
+        lay = FVLayout(trues(W, H), (12.0, 2.0), 1.0, nothing, "strip_timing")
+        net = _retract_make_net([(12.0, 2.0), (13.0, 2.0)], [(1, 2)])
+        p = FrontVeinParams(W = W, H = H, n_nodes = 2, dt = 0.1,
+                            retract = :post, retract_tau = 1.0,
+                            retract_support = :flux, retract_guard = false,
+                            retract_peel = true, retract_peel_mode = :distance)
+        body = trues(W, H)
+        body[1, 2] = false
+        prot = trues(W, H)
+        prot[1:11, 2] .= false
+        m = _retract_make_model(p, lay, net, body, [0.0], BitVector([false]); protected = prot)
+
+        for step in 1:100
+            n_ret = retract_step!(m)
+            if step % 10 == 0
+                k_due = div(step, 10)
+                @test n_ret == 1
+                @test !m.body[k_due + 1, 2]
+                @test m.retracted[k_due + 1, 2]
+                @test m.unsup_t[k_due + 1, 2] == 0.0
+                @test isnan(m.peel_d0[k_due + 1, 2])
+                for k in (k_due + 1):10
+                    @test m.body[k + 1, 2]
+                    @test !m.retracted[k + 1, 2]
+                end
+            else
+                k_next = div(step, 10) + 1
+                @test n_ret == 0
+                for k in k_next:10
+                    @test m.body[k + 1, 2]
+                    @test !m.retracted[k + 1, 2]
+                end
+            end
+        end
+        @test all(m.retracted[2:11, 2])
+        @test all(m.body[prot])
+    end
+
+    @testset "(o) Reset (support restores unsup_t = 0 and peel_d0 = NaN)" begin
+        # 7x3 grid: (1, 2) non-body; unsupported strip (2:4, 2) surrounded by protected body.
+        # Edge 1 spans (2, 2)-(4, 2) with retract_d = 1.0, retract_support = :D, dt = 0.1, tau = 1.0.
+        # Hand-computed:
+        #   - Steps 1..6 (unsupported): (2, 2) freezes peel_d0 = 1.0, unsup_t = 0.6;
+        #     (3, 2) freezes peel_d0 = 2.0, unsup_t = 0.6.
+        #   - Step 7 (edge active, D = 1.0): both cells supported -> unsup_t = 0.0, peel_d0 = NaN.
+        #   - Steps 8..16 (9 steps unsupported): (2, 2) restarts from 0 -> unsup_t = 0.9, still body
+        #     (would have retracted on step 11 without reset).
+        #   - Step 17 (10th step unsupported): (2, 2) retracts; (3, 2) still body (peel_d0 = 2.0, unsup_t = 1.0).
+        #   - Step 18 (protected[3, 2] = true): (3, 2) resets unsup_t = 0.0, peel_d0 = NaN.
+        #   - Steps 19..28 (10 steps unsupported): (3, 2) now sees retracted (2, 2) at axial depth 1,
+        #     so it freezes fresh peel_d0 = 1.0, stays body for 9 steps, and retracts at step 10.
+        W, H = 7, 3
+        lay = FVLayout(trues(W, H), (6.0, 2.0), 1.0, nothing, "dist_reset")
+        net = _retract_make_net([(2.0, 2.0), (4.0, 2.0)], [(1, 2)])
+        p = FrontVeinParams(W = W, H = H, n_nodes = 2, dt = 0.1,
+                            retract = :post, retract_d = 1.0, retract_rel = 0.1, retract_tau = 1.0,
+                            retract_support = :D, retract_guard = false,
+                            retract_peel = true, retract_peel_mode = :distance)
+        body = trues(W, H)
+        body[1, 2] = false
+        prot = trues(W, H)
+        prot[1:4, 2] .= false
+        m = _retract_make_model(p, lay, net, body, [0.0], BitVector([false]); protected = prot)
+
+        for _ in 1:6
+            @test retract_step!(m) == 0
+        end
+        @test m.body[2, 2] && m.body[3, 2]
+        @test m.peel_d0[2, 2] == 1.0
+        @test m.peel_d0[3, 2] == 2.0
+        @test m.unsup_t[2, 2] ≈ 0.6 atol = 1e-9
+        @test m.unsup_t[3, 2] ≈ 0.6 atol = 1e-9
+
+        # Restore support -> resets unsup_t and peel_d0
+        m.active[1] = true
+        m.D[1] = 1.0
+        @test retract_step!(m) == 0
+        @test m.unsup_t[2, 2] == 0.0 && isnan(m.peel_d0[2, 2])
+        @test m.unsup_t[3, 2] == 0.0 && isnan(m.peel_d0[3, 2])
+
+        # Remove support again -> starts from zero
+        m.active[1] = false
+        m.D[1] = 0.0
+        for _ in 1:9
+            @test retract_step!(m) == 0
+            @test m.body[2, 2]
+        end
+        @test m.peel_d0[2, 2] == 1.0
+        @test m.unsup_t[2, 2] ≈ 0.9 atol = 1e-9
+
+        @test retract_step!(m) == 1
+        @test !m.body[2, 2] && m.retracted[2, 2]
+        @test m.unsup_t[2, 2] == 0.0 && isnan(m.peel_d0[2, 2])
+        @test m.body[3, 2]
+        @test m.peel_d0[3, 2] == 2.0
+        @test m.unsup_t[3, 2] ≈ 1.0 atol = 1e-9
+
+        # Support (3, 2) via protected flag to verify fresh peel_d0 re-freeze after reset
+        m.protected[3, 2] = true
+        @test retract_step!(m) == 0
+        @test m.unsup_t[3, 2] == 0.0 && isnan(m.peel_d0[3, 2])
+
+        m.protected[3, 2] = false
+        for _ in 1:9
+            @test retract_step!(m) == 0
+            @test m.body[3, 2]
+        end
+        @test m.peel_d0[3, 2] == 1.0
+        @test m.unsup_t[3, 2] ≈ 0.9 atol = 1e-9
+        @test retract_step!(m) == 1
+        @test !m.body[3, 2] && m.retracted[3, 2]
+    end
+
+    @testset "(p) Enclosed pocket never retracts (:distance)" begin
+        # 15x15 habitat; body occupies 3:13 x 3:13; protected wall covers 3:13 x 3:13 minus the
+        # interior 5x5 unsupported pocket 6:10 x 6:10.
+        # Hand-computed: no non-body cell is reachable from 6:10 x 6:10 through unsupported body
+        # cells, so G = Inf, peel_d0 stays NaN, unsup_t stays 0.0, and 0 cells retract over 100 steps.
+        W, H = 15, 15
+        lay = FVLayout(trues(W, H), (8.0, 8.0), 1.0, nothing, "enclosed_pocket")
+        net = _retract_make_net([(8.0, 8.0), (9.0, 8.0)], [(1, 2)])
+        p = FrontVeinParams(W = W, H = H, n_nodes = 2, dt = 0.1,
+                            retract = :post, retract_tau = 1.0,
+                            retract_support = :flux, retract_guard = false,
+                            retract_peel = true, retract_peel_mode = :distance)
+        body = falses(W, H)
+        body[3:13, 3:13] .= true
+        prot = copy(body)
+        prot[6:10, 6:10] .= false
+        m = _retract_make_model(p, lay, net, body, [0.0], BitVector([false]); protected = prot)
+
+        for _ in 1:100
+            @test retract_step!(m) == 0
+        end
+        @test all(m.body[6:10, 6:10])
+        @test !any(m.retracted)
+        @test all(==(0.0), m.unsup_t[6:10, 6:10])
+        @test all(isnan, m.peel_d0[6:10, 6:10])
     end
 end

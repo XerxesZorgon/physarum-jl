@@ -29,6 +29,33 @@ mutable struct FVModel
     retracted::BitMatrix
     unsup_t::Matrix{Float64}
     protected::BitMatrix
+    peel_d0::Matrix{Float64}
+end
+
+function FVModel(
+    params::FrontVeinParams,
+    layout::FVLayout,
+    net::FVNetwork,
+    D::Vector{Float64},
+    active::BitVector,
+    q::Vector{Float64},
+    p_node::Vector{Float64},
+    J::Vector{Float64},
+    frontier::Vector{Int},
+    body::BitMatrix,
+    counter::Matrix{Float64},
+    r_edge::Vector{Float64},
+    step::Int,
+    t::Float64,
+    retracted::BitMatrix,
+    unsup_t::Matrix{Float64},
+    protected::BitMatrix,
+)
+    W, H = size(body)
+    return FVModel(
+        params, layout, net, D, active, q, p_node, J, frontier, body, counter, r_edge, step, t,
+        retracted, unsup_t, protected, fill(NaN, W, H),
+    )
 end
 
 function FVModel(
@@ -50,7 +77,7 @@ function FVModel(
     W, H = size(body)
     return FVModel(
         params, layout, net, D, active, q, p_node, J, frontier, body, counter, r_edge, step, t,
-        falses(W, H), zeros(Float64, W, H), copy(body),
+        falses(W, H), zeros(Float64, W, H), copy(body), fill(NaN, W, H),
     )
 end
 
@@ -78,9 +105,10 @@ function init_model(p::FrontVeinParams, layout::FVLayout)::FVModel
     retracted = falses(p.W, p.H)
     unsup_t = zeros(Float64, p.W, p.H)
     protected = copy(body)
+    peel_d0 = fill(NaN, p.W, p.H)
     return FVModel(
         p, layout, net, D, active, q, p_node, Float64[], frontier, body, counter, r_edge, 0, 0.0,
-        retracted, unsup_t, protected,
+        retracted, unsup_t, protected, peel_d0,
     )
 end
 
