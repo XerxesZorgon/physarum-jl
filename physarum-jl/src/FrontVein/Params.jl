@@ -1,7 +1,9 @@
 # src/FrontVein/Params.jl
 
-const ALLOWED_MODES = (:flux, :uniform)
-const ALLOWED_STOPS = (:wall, :far, :tmax)
+const ALLOWED_MODES            = (:flux, :uniform)
+const ALLOWED_STOPS            = (:wall, :far, :tmax)
+const ALLOWED_RETRACTS         = (:none, :post, :all)
+const ALLOWED_RETRACT_SUPPORTS = (:flux, :D)
 
 Base.@kwdef struct FrontVeinParams
     W::Int                    = 300
@@ -22,9 +24,19 @@ Base.@kwdef struct FrontVeinParams
     far_point::Tuple{Int,Int} = (235, 235)
     stall_window::Float64     = 20.0
     A::Float64                = 0.0
+    retract::Symbol           = :none
+    retract_d::Float64        = 5.0
+    retract_rel::Float64      = 0.1
+    retract_tau::Float64      = 10.0
+    retract_wf::Float64       = 20.0
+    retract_support::Symbol   = :flux
+    retract_guard::Bool       = true
+    retract_peel::Bool        = true
 
     function FrontVeinParams(W, H, n_nodes, seed, μ, D0, r, a_d, dt, Q0, fill,
-                             mode, smooth, tmax, stop, far_point, stall_window, A)
+                             mode, smooth, tmax, stop, far_point, stall_window, A,
+                             retract, retract_d, retract_rel, retract_tau, retract_wf,
+                             retract_support, retract_guard, retract_peel)
         W > 0                 || throw(ArgumentError("W must be positive; got $W"))
         H > 0                 || throw(ArgumentError("H must be positive; got $H"))
         n_nodes > 0           || throw(ArgumentError("n_nodes must be positive; got $n_nodes"))
@@ -70,8 +82,22 @@ Base.@kwdef struct FrontVeinParams
         stop in ALLOWED_STOPS || throw(ArgumentError("stop must be one of $ALLOWED_STOPS; got :$stop"))
         stall_window > 0      || throw(ArgumentError("stall_window must be positive; got $stall_window"))
         A == 0                || throw(ArgumentError("oscillation not implemented: A must be 0; got $A"))
+        retract in ALLOWED_RETRACTS ||
+            throw(ArgumentError("retract must be one of $ALLOWED_RETRACTS; got :$retract"))
+        (isfinite(retract_d) && retract_d > 0) ||
+            throw(ArgumentError("retract_d must be finite and positive; got $retract_d"))
+        (isfinite(retract_rel) && 0 < retract_rel <= 1) ||
+            throw(ArgumentError("retract_rel must be in (0, 1]; got $retract_rel"))
+        (isfinite(retract_tau) && retract_tau > 0) ||
+            throw(ArgumentError("retract_tau must be finite and positive; got $retract_tau"))
+        (isfinite(retract_wf) && retract_wf >= 0) ||
+            throw(ArgumentError("retract_wf must be finite and non-negative; got $retract_wf"))
+        retract_support in ALLOWED_RETRACT_SUPPORTS ||
+            throw(ArgumentError("retract_support must be one of $ALLOWED_RETRACT_SUPPORTS; got :$retract_support"))
         new(W, H, n_nodes, seed, μ, D0, r_val, a_d, dt, Q0, fill_val,
-            mode, smooth, tmax, stop, far_point, stall_window, A)
+            mode, smooth, tmax, stop, far_point, stall_window, A,
+            retract, retract_d, retract_rel, retract_tau, retract_wf,
+            retract_support, retract_guard, retract_peel)
     end
 end
 

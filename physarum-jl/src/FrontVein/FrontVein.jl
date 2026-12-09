@@ -26,14 +26,41 @@ mutable struct FVModel
     r_edge::Vector{Float64}
     step::Int
     t::Float64
+    retracted::BitMatrix
+    unsup_t::Matrix{Float64}
+    protected::BitMatrix
+end
+
+function FVModel(
+    params::FrontVeinParams,
+    layout::FVLayout,
+    net::FVNetwork,
+    D::Vector{Float64},
+    active::BitVector,
+    q::Vector{Float64},
+    p_node::Vector{Float64},
+    J::Vector{Float64},
+    frontier::Vector{Int},
+    body::BitMatrix,
+    counter::Matrix{Float64},
+    r_edge::Vector{Float64},
+    step::Int,
+    t::Float64,
+)
+    W, H = size(body)
+    return FVModel(
+        params, layout, net, D, active, q, p_node, J, frontier, body, counter, r_edge, step, t,
+        falses(W, H), zeros(Float64, W, H), copy(body),
+    )
 end
 
 """
     init_model(p::FrontVeinParams, layout::FVLayout) -> FVModel
 
 Construct a `FrontVein` model: build the Delaunay vein network and initial body mask,
-allocate zeroed state arrays (`D`, `active`, `q`, `p_node`, `counter`), activate the
-initial edges inside the inoculum disc, and record the initial frontier.
+allocate zeroed state arrays (`D`, `active`, `q`, `p_node`, `counter`, `retracted`, `unsup_t`),
+record `protected` as a copy of the initial inoculum disc, activate the initial edges inside
+the inoculum disc, and record the initial frontier.
 """
 function init_model(p::FrontVeinParams, layout::FVLayout)::FVModel
     net = build_network(p, layout)
@@ -48,10 +75,17 @@ function init_model(p::FrontVeinParams, layout::FVLayout)::FVModel
     r_edge = edge_decay_rates(net, p)
     activate_edges!(active, D, net, body, p)
     frontier = frontier_nodes(net, body, active)
-    return FVModel(p, layout, net, D, active, q, p_node, Float64[], frontier, body, counter, r_edge, 0, 0.0)
+    retracted = falses(p.W, p.H)
+    unsup_t = zeros(Float64, p.W, p.H)
+    protected = copy(body)
+    return FVModel(
+        p, layout, net, D, active, q, p_node, Float64[], frontier, body, counter, r_edge, 0, 0.0,
+        retracted, unsup_t, protected,
+    )
 end
 
 include("Step.jl")
+include("Retract.jl")
 include("Observe.jl")
 
 export FrontVeinParams, r_at,
@@ -62,7 +96,7 @@ export FrontVeinParams, r_at,
        solve_flow!,
        vein_gain, activate_edges!, edge_decay_rates, adapt!,
        init_body, frontier_nodes, deliver_and_fill!,
-       FVModel, init_model, fv_step!, run_frontvein,
+       FVModel, init_model, fv_step!, run_frontvein, retract_step!,
        count_components_8, count_holes_4,
        front_radius_profile, flux_concentration, vein_graph_metrics, main_vein_path,
        least_resistance_path, thick_mask, trunk_reach,

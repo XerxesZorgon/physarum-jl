@@ -77,8 +77,9 @@ end
     run_settle_phase!(m::FVModel, target_node::Int; duration = SETTLE_DURATION, on_step = nothing)
         -> (ok::Bool, steps_done::Int)
 
-Hold `m.body` fixed and run `round(Int, duration / m.params.dt)` steps of `:flux` flow
-with `target_node` as the sole sink, followed by vein adaptation (`adapt!`).
+Run `round(Int, duration / m.params.dt)` steps of `:flux` flow with `target_node` as the sole
+sink, followed by vein adaptation (`adapt!`) and, when `m.params.retract ∈ (:post, :all)`,
+body retraction (`retract_step!(m; sink_node = target_node)`).
 """
 function run_settle_phase!(
     m::FVModel,
@@ -94,6 +95,9 @@ function run_settle_phase!(
         _, st = solve_flow!(m.q, m.p_node, m.net, m.D, m.active, settle_frontier, :flux, p.Q0)
         st == :ok || return (false, steps_done)
         adapt!(m.D, m.q, m.active, p, m.r_edge)
+        if p.retract == :post || p.retract == :all
+            retract_step!(m; sink_node = target_node)
+        end
         m.step += 1
         m.t = m.step * p.dt
         m.frontier = settle_frontier

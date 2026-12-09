@@ -163,21 +163,29 @@ function init_body(layout::FVLayout, p::FrontVeinParams)::BitMatrix
 end
 
 """
-    frontier_nodes(net::FVNetwork, body::AbstractMatrix{Bool}, active::AbstractVector{Bool}) -> Vector{Int}
+    frontier_nodes(net::FVNetwork, body::AbstractMatrix{Bool}, active::AbstractVector{Bool};
+                   retracted::Union{Nothing,AbstractMatrix{Bool}} = nothing) -> Vector{Int}
 
 Return the sorted node indices that are endpoints of at least one active edge and have at
 least one Delaunay neighbour in `net` (along any edge, active or inactive) whose cell lies
-outside `body`.
+outside `body` (and not in `retracted`, when provided).
 """
 function frontier_nodes(
     net::FVNetwork,
     body::AbstractMatrix{Bool},
-    active::AbstractVector{Bool},
+    active::AbstractVector{Bool};
+    retracted::Union{Nothing,AbstractMatrix{Bool}} = nothing,
 )::Vector{Int}
     n_nodes = length(net.xs)
     n_edges = length(net.edges)
     length(active) == n_edges ||
         throw(ArgumentError("length(active)=$(length(active)) must match n_edges=$n_edges"))
+
+    W, H = size(body)
+    if retracted !== nothing
+        size(retracted) == (W, H) ||
+            throw(ArgumentError("retracted size $(size(retracted)) must match body ($W, $H)"))
+    end
 
     has_active_edge = falses(n_nodes)
     @inbounds for e in 1:n_edges
@@ -188,13 +196,15 @@ function frontier_nodes(
         end
     end
 
-    W, H = size(body)
     frontier = Int[]
     @inbounds for u in 1:n_nodes
         has_active_edge[u] || continue
         for (v, _) in net.adj[u]
             iv, jv = net.cell_i[v], net.cell_j[v]
-            if !(_in_bounds(iv, jv, W, H) && body[iv, jv])
+            in_b = _in_bounds(iv, jv, W, H)
+            is_body = in_b && body[iv, jv]
+            is_ret = (retracted !== nothing) && in_b && retracted[iv, jv]
+            if !is_body && !is_ret
                 push!(frontier, u)
                 break
             end
@@ -467,14 +477,17 @@ function _fill_and_carry_surplus!(
 end
 
 """
-    deliver_and_fill!(body, counter, net, frontier, J, layout, p) -> (delivered::Float64, n_fallback::Int)
+    deliver_and_fill!(body, counter, net, frontier, J, layout, p; retracted = nothing)
+        -> (delivered::Float64, n_fallback::Int)
 
 Deliver frontier fluxes `J` over `p.dt` to empty habitat boundary cells (8-adjacent to `body`)
 via geodesic Voronoi assignment, optionally diffuse boundary counters (`p.smooth`), and fill
-cells whose counter reaches `1 / p.fill`.
+cells whose counter reaches `1 / p.fill`. When `retracted` is given, uses the effective
+habitat `layout.habitat .& .!retracted` throughout (boundary, geodesic assignment, fallback
+and surplus) so retracted cells are never refilled.
 
 Details:
-- Geodesic assignment runs multi-source Dijkstra over `layout.habitat` seeded from the
+- Geodesic assignment runs multi-source Dijkstra over the effective habitat seeded from the
   frontier nodes' cells (`8`-connected, axial cost `1`, diagonal cost `√2`, no corner
   cutting — diagonal steps require both adjacent axial cells in the habitat), breaking ties
   by lowest node index (`frontier[k]`). Each empty habitat boundary cell is assigned to its
@@ -498,14 +511,23 @@ function deliver_and_fill!(
     frontier::AbstractVector{<:Integer},
     J::AbstractVector{<:Real},
     layout::FVLayout,
-    p::FrontVeinParams,
+    p::FrontVeinParams;
+    retracted::Union{Nothing,AbstractMatrix{Bool}} = nothing,
 )::Tuple{Float64,Int}
-    hab = layout.habitat
-    W, H = size(hab)
+    hab_base = layout.habitat
+    W, H = size(hab_base)
     size(body) == (W, H)          || throw(ArgumentError("body size $(size(body)) does not match habitat ($W, $H)"))
     size(counter) == (W, H)       || throw(ArgumentError("counter size $(size(counter)) does not match habitat ($W, $H)"))
     length(frontier) == length(J) ||
         throw(ArgumentError("length(frontier)=$(length(frontier)) must match length(J)=$(length(J))"))
+
+    hab::BitMatrix = if retracted === nothing
+        hab_base
+    else
+        size(retracted) == (W, H) ||
+            throw(ArgumentError("retracted size $(size(retracted)) must match habitat ($W, $H)"))
+        any(retracted) ? BitMatrix(hab_base .& .!retracted) : hab_base
+    end
 
     is_bnd = falses(W, H)
     bnd = Tuple{Int,Int}[]

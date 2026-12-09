@@ -70,20 +70,24 @@ Advance `m` by one time step in the fixed order:
 3. solve Kirchhoff flow (`solve_flow!` with `m.params.mode`, `m.params.Q0`);
 4. deliver flux and fill cells (`deliver_and_fill!` when flow status is `:ok`);
 5. adapt vein conductivities (`adapt!`);
-6. advance `step += 1` and `t = step * dt`.
+6. if `m.params.retract == :all`, retract unsupported body cells (`retract_step!(m; protect_front = true)`);
+7. advance `step += 1` and `t = step * dt`.
 
 Returns the flow status symbol (`:ok` or `:no_frontier`).
 """
 function fv_step!(m::FVModel)::Symbol
     p = m.params
     activate_edges!(m.active, m.D, m.net, m.body, p)
-    m.frontier = frontier_nodes(m.net, m.body, m.active)
+    m.frontier = frontier_nodes(m.net, m.body, m.active; retracted = m.retracted)
     J, status = solve_flow!(m.q, m.p_node, m.net, m.D, m.active, m.frontier, p.mode, p.Q0)
     m.J = J
     if status == :ok
-        deliver_and_fill!(m.body, m.counter, m.net, m.frontier, m.J, m.layout, p)
+        deliver_and_fill!(m.body, m.counter, m.net, m.frontier, m.J, m.layout, p; retracted = m.retracted)
     end
     adapt!(m.D, m.q, m.active, p, m.r_edge)
+    if p.retract == :all
+        retract_step!(m; protect_front = true)
+    end
     m.step += 1
     m.t = m.step * p.dt
     return status
