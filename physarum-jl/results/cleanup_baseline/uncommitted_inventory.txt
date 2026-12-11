@@ -1,0 +1,33 @@
+M    2026-05-22 11:01:45        3100 bytes  physarum-jl/README.md
+M    2026-05-11 17:20:27        4919 bytes  physarum-jl/src/Experiment.jl
+M    2026-05-11 11:31:30        8650 bytes  physarum-jl/src/Model.jl
+M    2026-05-12 18:27:41         279 bytes  physarum-jl/src/PhysarumSim.jl
+M    2026-05-11 11:31:37        8334 bytes  physarum-jl/src/Step.jl
+M    2026-05-11 07:33:00        5201 bytes  physarum-jl/src/Visualise.jl
+M    2026-05-11 19:54:39        6424 bytes  physarum-jl/tolaria_updates.txt
+??   2026-05-12 14:57:09       53871 bytes  Physarum-jl.nlogox
+??   2026-12-09 10:33:04         575 bytes  commit_msg_T107.txt
+??   2026-12-09 16:25:00         524 bytes  commit_msg_T107_T108.txt
+??   2026-12-04 17:14:24     1881792 bytes  physarum-jl/.agy-relay/ (412 files)
+??   2026-05-12 19:19:22         603 bytes  physarum-jl/check_tero.jl
+??   2026-05-12 18:48:02         234 bytes  physarum-jl/debug_tero.jl
+??   2026-05-22 10:44:29        4217 bytes  physarum-jl/docs/DESIGN.md
+??   2026-05-22 10:31:00        1027 bytes  physarum-jl/docs/PLAN.md
+??   2026-05-22 10:23:01        3207 bytes  physarum-jl/docs/SDD.md
+??   2026-05-22 10:30:58        1002 bytes  physarum-jl/docs/TEST_PLAN.md
+??   2026-05-22 10:25:33        1388 bytes  physarum-jl/docs/adr/ADR-001-notebook-framework.md
+??   2026-05-22 10:25:35        1455 bytes  physarum-jl/docs/adr/ADR-002-animation-strategy.md
+??   2026-05-22 10:25:37        1447 bytes  physarum-jl/docs/adr/ADR-003-test-strategy.md
+??   2026-07-21 17:52:22       48601 bytes  physarum-jl/notebooks/ (3 files)
+??   2026-05-11 07:35:33        3839 bytes  physarum-jl/scripts/analyse_v02.jl
+??   2026-05-11 11:30:06        4351 bytes  physarum-jl/scripts/check_xcross_early.jl
+??   2026-05-11 12:12:37         245 bytes  physarum-jl/scripts/debug_csv.jl
+??   2026-05-12 21:46:25       15206 bytes  physarum-jl/scripts/explore.jl
+??   2026-05-10 21:15:02        5684 bytes  physarum-jl/scripts/run_experiment_v02.jl
+??   2026-05-11 17:22:44        3988 bytes  physarum-jl/scripts/run_n218_forward_only.jl
+??   2026-05-18 21:33:16         393 bytes  physarum-jl/scripts/tero_figure.jl
+??   2026-05-11 17:22:16         276 bytes  physarum-jl/scripts/verify_task_a.jl
+??   2026-05-22 11:01:11       12988 bytes  physarum-jl/src/TeroModel.jl
+??   2026-05-22 11:06:14        4110 bytes  physarum-jl/tasks.md
+??   2026-05-12 19:20:34        3646 bytes  physarum-jl/test/test_tero.jl
+??   2026-05-22 10:56:26         176 bytes  physarum-jl/test_run.jl

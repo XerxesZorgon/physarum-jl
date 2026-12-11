@@ -1,0 +1,8 @@
+julia_version: julia version 1.12.1
+threads: 12 (julia -t auto)
+step2_instantiate_precompile: 910.03 s
+step3_fingerprint_frontvein: 22.38 s
+step4_runtests: 47.03 s
+step5_snell_front: 602.40 s
+step6a_article_figures_2: 124.80 s
+step6b_article_figures: 177.61 s
