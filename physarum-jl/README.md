@@ -1,87 +1,61 @@
 # physarum-jl
 
-A Julia simulation of *Physarum polycephalum* path optimization across
-an environmental speed boundary, testing whether the slime mold's
-emergent tube network satisfies Snell's Law of refraction.
+## What this is
 
-## Initialization Modes (v0.2.0)
+`FrontVein` is a Julia model of *Physarum polycephalum* plasmodial growth and adaptive vein-network formation, coupling a supply-driven growing body with Kirchhoff flow and Poiseuille conductance adaptation on a Delaunay network. It is the simulation code behind the Wild Peaches article *"Does Slime Mold Refract?"* ([https://wildpeaches.xyz](https://wildpeaches.xyz)). Release `v1.0-article` reproduces every number, table, and figure in the article.
 
-v0.2.0 introduces three initialization modes to test refraction without
-the circularity of analytic beacons:
+## Install
 
-- **`:point_source` (v0.1.0):** Agents spawn at a point. Phase 1 (exploration)
-  leads to Phase 2 (reinforcement) once food is found. A beacon is placed
-  at the optimal crossing point to guide reinforcement.
-- **`:forward_only`:** Exploration only. No food-contact state flipping,
-  no reinforcement, and no beacon. Refraction is measured directly from the
-  Huygens wavefront as it hits the food.
-- **`:uniform`:** Agents start at uniform density across the domain. Food
-  is replenished continuously in both zones. Refraction is measured as the
-  flux-weighted centroid of chemo-concentration along the boundary.
-
-**Result (v0.1.0/v0.2.0 Pilot):**
-
-| Mode | Condition | Measured x_cross | Snell's prediction | Status |
-|------|-----------|------------------|--------------------|--------|
-| :point_source | B (slow→fast) | −40.0 | −40.37 | ✅ Snell |
-| :forward_only | B (slow→fast) | −53.0 | −40.37 | ✅ Snell (Wavefront) |
-| :uniform | B (slow→fast) | −6.6 | 0.0 | ✅ Control (Random) |
-
-## Installation
+Requires **Julia 1.12.1** (`juliaup add 1.12.1`):
 
 ```bash
-git clone https://github.com/johnx/physarum-jl.git
-cd physarum-jl
-julia --project=. -e "using Pkg; Pkg.instantiate()"
+git clone https://github.com/XerxesZorgon/physarum-jl.git
+cd physarum-jl/physarum-jl
+julia --project -e 'using Pkg; Pkg.instantiate()'
 ```
 
-Requires Julia 1.11+. Development tools (Revise, BenchmarkTools) are
-installed globally, not as project dependencies.
+First-time installation and precompilation take about 15 minutes (910 s recorded on a fresh depot).
 
-## Usage
+## Check your install
 
-**Parameter tuning** (~5 minutes):
-```bash
-julia --project=. -t auto scripts/tune.jl
-```
-
-**Full Monte Carlo experiment** (~5 minutes, 50 replicates × 3 conditions):
-```bash
-julia --project=. -t auto scripts/run_experiment.jl
-```
-
-**Analysis and figures**:
-```bash
-julia --project=. -t auto scripts/analyse.jl
-```
-Results are written to `results/` and figures to `figures/`.
-
-## Running tests
+Run the unit and integration test suite (3,403 tests, about 1 minute):
 
 ```bash
-julia --project=. -e "using Pkg; Pkg.test()"
+julia --project -t auto test/runtests.jl
 ```
 
-## Results
+Run the deterministic behaviour fingerprint and verify that its output matches `results/frontvein_fingerprint.txt` exactly:
 
-After running the full pipeline, output files include:
-- `results/runs_[a|b|c].csv` — per-replicate summary data
-- `results/timecourse_[a|b|c].csv` — x_cross time series
-- `results/stats_report.txt` — statistical report (SC-1, SC-2, SC-3)
-- `figures/` — heatmaps and comparison plots
+```bash
+julia --project scripts/fingerprint_frontvein.jl
+```
+
+## Reproduce the article
+
+| Article result | Script | Results folder | Runtime (12 threads) |
+|---|---|---|---|
+| Model fidelity & morphology checks (F1–F9, D1) | `scripts/fidelity_frontvein.jl` | `results/frontvein_fidelity/` | 1180.7 s (~20 min) |
+| Snell pilot across speed ratios & exponents | `scripts/snell_pilot.jl` | `results/snell_pilot/` | not recorded |
+| Search-front Snell test (flux vs uniform) | `scripts/snell_front.jl` | `results/snell_front/` | 602.4 s (~10 min) |
+| Post-arrival settle phase & locked-in routes | `scripts/snell_settle.jl` | `results/snell_settle/` | 1562.1 s (~26 min) |
+| Nakagaki light-risk test from grown start | `scripts/nakagaki_grown.jl` | `results/nakagaki_grown/` | 2196.0 s (~37 min) |
+| Vein exponent sweep ($\mu \in \{1.0, 1.1, 1.2, 1.3\}$) | `scripts/nakagaki_musweep.jl` | `results/nakagaki_musweep/` | 3322.1 s (~55 min) |
+| Out-of-sample exponent split (seeds 11–20) | `scripts/nakagaki_musplit.jl` | `results/nakagaki_musplit/` | 2030.8 s (~34 min) |
+| Nakagaki light-risk test from sheet start | `scripts/nakagaki_sheet.jl` | `results/nakagaki_sheet/` | 2437.4 s (~41 min) |
+| Sheet start with geodesic body retraction | `scripts/nakagaki_sheet_retract.jl` | `results/nakagaki_sheet_retract/` | 4613.5 s (~77 min) |
+| Arena schematic & search-lobe figures (`fig_arena`, `fig_speed_lobes`) | `scripts/article_figures_2.jl` | `results/article_figures/` | 124.8 s (~2 min) |
+| Grown-vs-sheet, summary & animation (`fig_grown_vs_sheet`, `fig_summary`, `anim_sheet_to_tube`) | `scripts/article_figures.jl` | `results/article_figures/` | 177.6 s (~3 min) |
+
+> **Note:** Experiment scripts write to `results/<name>/` by default and overwrite the committed reports; pass `--out DIR` to write elsewhere. The figure scripts read the committed results and write to `results/article_figures/`.
+
+## Design decisions
+
+Architecture Decision Records for the project are indexed in [docs/adr/README.md](docs/adr/README.md).
+
+## Archived code
+
+Earlier prototypes and superseded simulation models are preserved in [archive/README.md](archive/README.md), and the full pre-cleanup research history is tagged at `v0.9-research-record`.
 
 ## License
 
-MIT
-
-## Credits
-
-Simulation model: Jones (2010), *Characteristics of Pattern Formation
-and Evolution in Approximations of Physarum Transport Networks.*
-
-Science council review: eurAIka (Wild Peaches / Anthropic Claude),
-Perplexity, ChatGPT, Gemini.
-
-Key references:
-- Nakagaki, T. et al. (2000). *Maze-solving by an amoeboid organism.* Nature.
-- Tero, A. et al. (2007). *Rules for biologically inspired adaptive network design.* Science.
+MIT — see [LICENSE](LICENSE).

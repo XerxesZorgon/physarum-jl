@@ -3,6 +3,16 @@
 All notable changes to physarum-jl are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [1.0-article] — 2026-12-11
+
+> Entries below for v0.1–v0.2 describe the archived agent model, whose Snell agreement came from an analytic beacon at the predicted crossing; they are superseded.
+
+- **T109 / T109a:** Tagged pre-cleanup research history at `v0.9-research-record`, captured baseline environment/fingerprint, and preserved May–July 2026 work on branch `wip/may-2026`.
+- **T110:** Moved unused v0.1/v0.2 agent model, Explorer model, spike scripts, and root prototypes to `archive/`; reduced `PhysarumSim` and `test/runtests.jl` to `FrontVein`.
+- **T111:** Trimmed `Project.toml` to the 10 packages used by `FrontVein` at unchanged versions and began tracking `Manifest.toml`.
+- **T112:** Verified full clean-depot reproduction (`Pkg.instantiate`, `fingerprint_frontvein.jl`, 3,403 tests, `snell_front.jl`, and both article figure scripts).
+- **T113 / T113a:** Copied and indexed `ADR-001`–`ADR-016` under `docs/adr/`, added MIT `LICENSE`, and rewrote `README.md` for article readers.
+
 ## [0.2.0] — 2026-05-10
 
 ### Added
