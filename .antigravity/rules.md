@@ -1,16 +1,16 @@
 # physarum-jl — Antigravity Rules
 
 ## Language & Runtime
-- Julia 1.11. No syntax or features from newer versions.
+- Julia 1.12.1. No syntax or features from newer versions.
 - Runtime target: local workstation, multi-threaded (`julia -t auto`).
 
 ## Dependencies
 - Do not add dependencies without updating Project.toml and noting it
   in the task report.
-- Allowed libraries: Agents, BlackBoxOptim, CairoMakie, HypothesisTests,
-  Roots, JSON3, CSV, DataFrames, StaticArrays, and stdlib
-  (Statistics, Random, Test, LinearAlgebra).
-- Dev-only: Revise, BenchmarkTools.
+- Allowed libraries: CSV, CairoMakie, DelaunayTriangulation, HypothesisTests,
+  JSON3, and stdlib (LinearAlgebra, Printf, Random, SparseArrays,
+  Statistics, Test).
+- Dev-only (global environment, not the project): Revise, BenchmarkTools.
 
 ## Code Style
 - Functions: 30 lines maximum. Split at natural boundaries if longer.

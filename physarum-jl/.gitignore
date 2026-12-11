@@ -1,6 +1,5 @@
 results/
 figures/
-Manifest.toml
 *.jl.cov
 *.jl.*.cov
 *.jl.mem
