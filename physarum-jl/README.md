@@ -56,6 +56,12 @@ julia --project=. -t auto scripts/analyse.jl
 ```
 Results are written to `results/` and figures to `figures/`.
 
+**Interactive Pluto Notebook**:
+To explore the simulations interactively via Pluto.jl (featuring the Jones agent model and the Tero ODE model), run:
+```bash
+julia --project=. -e "using Pluto; Pluto.run(notebook=\"notebooks/PhysarumSim.jl\")"
+```
+
 ## Running tests
 
 ```bash

@@ -1,0 +1,5 @@
+include("notebooks/PhysarumSim.jl")
+println("sim_params: ", sim_params)
+println("tero_params: ", tero_params)
+println("run_jones: ", run_jones)
+println("run_tero: ", run_tero)

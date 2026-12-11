@@ -130,13 +130,19 @@ function agent_step!(agent::PhysarumAgent, model)
         end
     end
 
-    # Log boundary x if this agent just entered a food patch
+    # Log boundary x if this agent just crossed
+    if agent.crossing_x == -9999.0 && props.boundary_idx ∋ CartesianIndex(xi, yj)
+        agent.crossing_x = netlogo_x(xi)
+    end
+
+    # Log early arrival if this agent just entered a food patch
     if props.food_idx ∋ CartesianIndex(xi, yj) &&
-       props.first_contact_tick > 0
+       props.first_contact_tick > 0 &&
+       agent.crossing_x != -9999.0
         tick = props.last_tick
         window = max(1, round(Int, 0.05 * props.first_contact_tick))
         if tick <= props.first_contact_tick + window
-            push!(props.early_arrivals, netlogo_x(xi))
+            push!(props.early_arrivals, agent.crossing_x)
         end
     end
 end

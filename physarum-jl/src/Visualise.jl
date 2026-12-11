@@ -53,9 +53,10 @@ function plot_xcross_distribution(results, params, output_path::String)
     pred_A = snells_prediction(PhysarumParams(params; condition=:A))
     pred_B = snells_prediction(PhysarumParams(params; condition=:B))
 
+    mode_str = params.init_mode == :point_source ? "" : " ($(params.init_mode))"
     fig = Figure(size = (800, 500))
     ax  = Axis(fig[1, 1];
-               title  = "x_cross Distribution by Condition",
+               title  = "x_cross Distribution by Condition$mode_str",
                xlabel = "x_cross (NetLogo patches)",
                ylabel = "Count")
 
@@ -109,10 +110,11 @@ function plot_snells_comparison(results, params, output_path::String)
         push!(labels, string(cond)); push!(pred_vals, preds[cond])
     end
 
+    mode_str = params.init_mode == :point_source ? "" : " ($(params.init_mode))"
     xs_pos = 1:length(means)
     fig = Figure(size = (600, 500))
     ax  = Axis(fig[1, 1];
-               title   = "x_cross: Measured vs Snell's Law Prediction",
+               title   = "x_cross: Measured vs Snell's Law Prediction$mode_str",
                ylabel  = "x_cross (NetLogo patches)",
                xticks  = (xs_pos, labels),
                xlabel  = "Condition")

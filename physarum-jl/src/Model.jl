@@ -51,6 +51,7 @@ end
     heading::Float64
     speed::Float64
     returning::Bool
+    crossing_x::Float64   # x-coordinate at zone boundary crossing; -9999.0 if not crossed
 end
 
 mutable struct PhysarumProperties
@@ -157,7 +158,7 @@ function build_model(params::PhysarumParams, seed::Int)
             spd = medium_speed[patch_idx(x), patch_idx(y)]
             add_agent!(SVector(x, y), model;
                        vel = SVector(0.0, 0.0), heading = heading,
-                       speed = spd, returning = false)
+                       speed = spd, returning = false, crossing_x = -9999.0)
         end
         println("Uniform mode: $n_uniform agents")
     else
@@ -171,7 +172,7 @@ function build_model(params::PhysarumParams, seed::Int)
             spd = medium_speed[patch_idx(x), patch_idx(y)]
             add_agent!(SVector(x, y), model;
                        vel = SVector(0.0, 0.0), heading = heading,
-                       speed = spd, returning = false)
+                       speed = spd, returning = false, crossing_x = -9999.0)
         end
     end
 

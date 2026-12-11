@@ -99,23 +99,26 @@ function save_runs(results::Dict{Symbol,Vector{RunResult}},
         cond_str = lowercase(string(cond))
 
         # ── Per-run summary ───────────────────────────────────────────
-        run_rows = [(
-            run_id                  = r.run_id,
-            condition               = string(r.condition),
-            seed                    = r.seed,
-            v1                      = r.params.v1,
-            v2                      = r.params.v2,
-            decay_rate              = r.params.decay_rate,
-            deposit_amount          = r.params.deposit_amount,
-            food_chemo              = r.params.food_chemo,
-            n_agents                = r.params.n_agents,
-            first_contact_tick      = r.first_contact_tick,
-            x_cross_final           = r.x_cross_final,
-            x_cross_at_first_contact = r.x_cross_at_first_contact,
-            x_cross_early           = r.x_cross_early,
-            q_prune                 = r.q_prune,
-            total_ticks             = r.total_ticks,
-        ) for r in runs]
+        run_rows = map(runs) do r
+            v1_eff, v2_eff = effective_speeds(r.params)
+            (
+                run_id                   = r.run_id,
+                condition                = string(r.condition),
+                seed                     = r.seed,
+                v1                       = v1_eff,
+                v2                       = v2_eff,
+                decay_rate               = r.params.decay_rate,
+                deposit_amount           = r.params.deposit_amount,
+                food_chemo               = r.params.food_chemo,
+                n_agents                 = r.params.n_agents,
+                first_contact_tick       = r.first_contact_tick,
+                x_cross_final            = r.x_cross_final,
+                x_cross_at_first_contact = r.x_cross_at_first_contact,
+                x_cross_early            = r.x_cross_early,
+                q_prune                  = r.q_prune,
+                total_ticks              = r.total_ticks,
+            )
+        end
 
         CSV.write(joinpath(results_dir, "runs_$(cond_str).csv"),
                   DataFrame(run_rows))
